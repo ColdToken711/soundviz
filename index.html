@@ -1107,42 +1107,73 @@
            ============================================================
             
            Shapes are the visual elements that dance on screen.
-           Each shape has properties that are driven by audio features:
-           - scale ← bass energy / RMS
-           - position ← seeded random walk nudged by spectral flux
-           - opacity ← treble energy
-           - fill ← onset/beat pulse
-           - outline width ← mid-band energy
+           Each shape has a FIXED random size (chosen at birth, so shapes
+           vary in size but never pulse) and never rotates. Audio features
+           drive everything else:
+           - position   ← seeded random walk + spectral flux nudge
+                           + zero-crossing rate jitter (noisy = jittery)
+           - opacity    ← treble energy + RMS baseline
+           - fill       ← onset/beat toggles; heavy bass forces solid fill
+           - line width ← mid-band energy + spectral flux spikes
            - blend mode ← spectral centroid thresholds
-           - layer order ← bass/treble ratio
+           - layer order← bass/treble ratio
+           - dash pattern← zero-crossing rate (noisy sound = dashed outlines)
+           - bars       ← count from mid energy, heights from LIVE spectrum
+           - lines      ← count from treble energy
+           - shape type ← noisy/bright sound favors angular shapes
+                           (X, +, bars, lines); tonal sound favors circle/square
+           - spawn rate ← RMS + bass + flux + chaos + onset bursts
             ============================================================ */
 
+        // Pick a shape type, biased by the current sound character.
+        // Noisy (high zero-crossing rate) or bright (high centroid) sound
+        // favors ANGULAR shapes (X, +, bars, lines); tonal/dark sound favors
+        // SOFT shapes (circle, square). Only enabled types are considered.
+        function pickShapeType() {
+            const enabled = SHAPE_TYPES.filter(t => settings.enabledShapes[t]);
+            if (enabled.length === 0) return null;
+
+            const angular = enabled.filter(t =>
+                t === 'x' || t === 'plus' || t === 'bars' || t === 'lines');
+            const soft = enabled.filter(t => t === 'circle' || t === 'square');
+
+            // Bias 0..1: how much the current sound favors angular shapes
+            const bias = Math.min(1, features.zcr * 3 + features.centroid / 8000);
+            const useAngular = angular.length > 0 && prng() < bias;
+
+            const pool = useAngular ? angular : (soft.length > 0 ? soft : enabled);
+            return randomChoice(pool);
+        }
+
         function createShape() {
-            // Pick a random enabled shape type
-            const enabledTypes = SHAPE_TYPES.filter(t => settings.enabledShapes[t]);
-            if (enabledTypes.length === 0) return null;
-            
-            const type = randomChoice(enabledTypes);
-            
+            // Pick a random enabled shape type (audio-biased)
+            const type = pickShapeType();
+            if (!type) return null;
+
             // Random starting position
             const x = randomRange(0, settings.outputWidth);
             const y = randomRange(0, settings.outputHeight);
-            
+
             // Random walk velocity (will be nudged by audio)
             const vx = randomRange(-2, 2);
             const vy = randomRange(-2, 2);
-            
+
+            // Fixed random sizes for bars/lines variance, chosen once at
+            // birth from the seeded PRNG (reproducible, no per-frame flicker)
+            const barLevels = [];
+            for (let i = 0; i < 8; i++) barLevels.push(prng());
+
             return {
                 type: type,
                 x: x,
                 y: y,
                 vx: vx,
                 vy: vy,
-                scale: randomRange(10, 50),      // Size (0-200)
-                targetScale: 30,
+                // FIXED size: each shape gets a random size at birth and
+                // keeps it forever. Sizes vary across shapes (20-160px),
+                // but no animated scaling/pulsing.
+                scale: randomRange(20, 160),
                 opacity: randomRange(0.3, 1.0),  // Transparency (0-1)
-                rotation: randomRange(0, Math.PI * 2),
-                rotationSpeed: randomRange(-0.02, 0.02),
                 filled: prng() > 0.5,            // Filled or outline?
                 lineWidth: randomRange(1, 5),    // Outline thickness
                 color: settings.color,            // R/G/B/W
@@ -1151,66 +1182,73 @@
                 life: 1.0,                        // Lifespan (fades out)
                 maxLife: randomRange(3, 8),       // Seconds to live
                 age: 0,                           // Current age
+                // Where in the frequency spectrum this shape listens
+                // (bars sample live spectrum bins starting here)
+                spectrumOffset: randomInt(0, 512),
+                barLevels: barLevels,             // Fallback levels when audio is off
             };
         }
 
         function updateShape(shape, dt) {
             // Age the shape
             shape.age += dt;
-            
+
             // Calculate life remaining (0-1)
             shape.life = Math.max(0, 1 - shape.age / shape.maxLife);
-            
-            // === SCALE ← bass energy / RMS ===
-            // Bass makes shapes bigger
-            const bassInfluence = features.bass * settings.sensitivity;
-            const rmsInfluence = features.rms * settings.sensitivity * 2;
-            shape.targetScale = 20 + (bassInfluence * 150) + (rmsInfluence * 80);
-            shape.targetScale = Math.min(200, shape.targetScale);
-            
-            // Smoothly approach target scale
-            shape.scale += (shape.targetScale - shape.scale) * 0.1;
-            
-            // === POSITION ← random walk nudged by spectral flux ===
-            // Flux adds chaos to the movement
+
+            // (No scale updates: shape.scale is fixed at birth.
+            //  No rotation updates: shapes never rotate.)
+
+            // === POSITION ← random walk + flux nudge + ZCR jitter ===
+            // Spectral flux (sound CHANGING) nudges the walk;
+            // zero-crossing rate (noiziness) adds sharp jitter.
             const fluxNudge = features.flux * settings.chaos * 50;
-            shape.vx += randomRange(-fluxNudge, fluxNudge) * dt;
-            shape.vy += randomRange(-fluxNudge, fluxNudge) * dt;
-            
+            const zcrJitter = features.zcr * settings.sensitivity * 40;
+            shape.vx += (randomRange(-fluxNudge, fluxNudge) +
+                         randomRange(-zcrJitter, zcrJitter)) * dt;
+            shape.vy += (randomRange(-fluxNudge, fluxNudge) +
+                         randomRange(-zcrJitter, zcrJitter)) * dt;
+
             // Apply chaos to velocity
             shape.vx += randomRange(-1, 1) * settings.chaos * dt * 5;
             shape.vy += randomRange(-1, 1) * settings.chaos * dt * 5;
-            
+
             // Damping (friction)
             shape.vx *= 0.98;
             shape.vy *= 0.98;
-            
+
             // Update position
             shape.x += shape.vx;
             shape.y += shape.vy;
-            
+
             // Wrap around edges
             if (shape.x < -100) shape.x = settings.outputWidth + 100;
             if (shape.x > settings.outputWidth + 100) shape.x = -100;
             if (shape.y < -100) shape.y = settings.outputHeight + 100;
             if (shape.y > settings.outputHeight + 100) shape.y = -100;
-            
-            // === OPACITY ← treble energy ===
-            // Treble makes shapes more transparent (or opaque)
+
+            // === OPACITY ← treble energy + RMS baseline ===
+            // Treble adds transparency sparkle; overall loudness raises
+            // the baseline so quiet passages fade back.
             const trebleInfluence = features.treble * settings.sensitivity;
-            shape.opacity = Math.max(0.1, Math.min(1.0, 
-                0.3 + trebleInfluence * 0.7 * shape.life));
-            
-            // === FILL ← onset/beat pulse ===
-            // Beats toggle fill on/off
+            const rmsInfluence = features.rms * settings.sensitivity;
+            shape.opacity = Math.max(0.05, Math.min(1.0,
+                (0.25 + trebleInfluence * 0.5 + rmsInfluence * 0.8) * shape.life));
+
+            // === FILL ← onset/beat pulse + bass weight ===
+            // Beats toggle fill on/off; heavy bass forces solid shapes.
             if (features.onset) {
                 shape.filled = !shape.filled;
             }
-            
-            // === OUTLINE WIDTH ← mid-band energy ===
+            if (features.bass * settings.sensitivity > 0.5) {
+                shape.filled = true;
+            }
+
+            // === OUTLINE WIDTH ← mid-band energy + flux spikes ===
             const midInfluence = features.mid * settings.sensitivity;
-            shape.lineWidth = 1 + midInfluence * 8;
-            
+            const fluxSpike = Math.min(6, features.flux * settings.sensitivity * 40);
+            shape.lineWidth = 1 + midInfluence * 8 + fluxSpike;
+
             // === BLEND MODE ← spectral centroid thresholds ===
             if (settings.blendMode === 'auto') {
                 // Low centroid (bass) = normal, High centroid (treble) = screen/add
@@ -1226,19 +1264,12 @@
             } else {
                 shape.blendMode = settings.blendMode;
             }
-            
+
             // === LAYER ORDER ← bass/treble ratio ===
             // More bass = further back, more treble = further forward
             const ratio = features.bass / (features.treble + 0.01);
             shape.layer = Math.floor(ratio * 10);
-            
-            // === ROTATION ===
-            shape.rotation += shape.rotationSpeed;
-            
-            // Rotation speed influenced by flux
-            shape.rotationSpeed += randomRange(-0.001, 0.001) * features.flux * settings.chaos;
-            shape.rotationSpeed *= 0.99;
-            
+
             // Update color from settings
             shape.color = settings.color;
         }
@@ -1253,9 +1284,10 @@
             // Calculate spawn RATE (shapes per second), not a per-frame count.
             // Baseline of 3/sec so there is always some visual activity.
             let rate = 3;
-            rate += features.rms * settings.sensitivity * 60;  // louder = more shapes
-            rate += settings.chaos * 15;                        // chaos = more shapes
-            rate += features.bass * settings.sensitivity * 20;  // bass = more shapes
+            rate += features.rms * settings.sensitivity * 60;   // louder = more shapes
+            rate += settings.chaos * 15;                         // chaos = more shapes
+            rate += features.bass * settings.sensitivity * 20;   // bass = more shapes
+            rate += features.flux * settings.sensitivity * 120;  // spectral change = bursts
 
             // Accumulate fractional spawns and spawn whole shapes
             spawnAccumulator += rate * dt;
@@ -1343,50 +1375,57 @@
         function drawShape(shape) {
             const color = COLORS[shape.color];
             const alpha = shape.opacity * shape.life;
-            
+
             // Set blend mode
             ctx.globalCompositeOperation = shape.blendMode;
-            
+
             // Set color with opacity
             const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
             ctx.strokeStyle = colorStr;
             ctx.fillStyle = colorStr;
             ctx.lineWidth = shape.lineWidth;
-            
+
             // Save context state
             ctx.save();
-            
-            // Move to shape position and rotate
+
+            // Move to shape position (NO rotation: shapes stay upright)
             ctx.translate(shape.x, shape.y);
-            ctx.rotate(shape.rotation);
-            
+
+            // === DASH PATTERN ← zero-crossing rate ===
+            // Noisy/percussive sound (high ZCR) turns outlines dashed.
+            // ctx.save()/restore() above resets the dash afterwards.
+            if (!shape.filled && features.zcr * settings.sensitivity > 0.12) {
+                const dash = Math.max(2, shape.lineWidth * 2);
+                ctx.setLineDash([dash, dash]);
+            }
+
             // Draw based on shape type
             switch (shape.type) {
                 case 'circle':
-                    drawCircle(shape, colorStr);
+                    drawCircle(shape);
                     break;
                 case 'square':
-                    drawSquare(shape, colorStr);
+                    drawSquare(shape);
                     break;
                 case 'x':
-                    drawX(shape, colorStr);
+                    drawX(shape);
                     break;
                 case 'plus':
-                    drawPlus(shape, colorStr);
+                    drawPlus(shape);
                     break;
                 case 'bars':
-                    drawBars(shape, colorStr);
+                    drawBars(shape);
                     break;
                 case 'lines':
-                    drawLines(shape, colorStr);
+                    drawLines(shape);
                     break;
             }
-            
+
             // Restore context state
             ctx.restore();
         }
 
-        function drawCircle(shape, colorStr) {
+        function drawCircle(shape) {
             ctx.beginPath();
             ctx.arc(0, 0, shape.scale / 2, 0, Math.PI * 2);
             if (shape.filled) {
@@ -1396,7 +1435,7 @@
             }
         }
 
-        function drawSquare(shape, colorStr) {
+        function drawSquare(shape) {
             const size = shape.scale / 2;
             ctx.beginPath();
             ctx.rect(-size, -size, size * 2, size * 2);
@@ -1407,34 +1446,84 @@
             }
         }
 
-        function drawX(shape, colorStr) {
-            const size = shape.scale / 2;
+        // Trace a 12-point PLUS-sign polygon centered on (0,0).
+        // R = outer radius (half the shape size), w = arm half-thickness.
+        // This is a real bold shape with area, not two crossing lines,
+        // so it can be filled solid or shown as a thick outline.
+        function tracePlusPath(R, w) {
             ctx.beginPath();
-            ctx.moveTo(-size, -size);
-            ctx.lineTo(size, size);
-            ctx.moveTo(size, -size);
-            ctx.lineTo(-size, size);
-            ctx.stroke();
+            ctx.moveTo(-w, -R);
+            ctx.lineTo(w, -R);
+            ctx.lineTo(w, -w);
+            ctx.lineTo(R, -w);
+            ctx.lineTo(R, w);
+            ctx.lineTo(w, w);
+            ctx.lineTo(w, R);
+            ctx.lineTo(-w, R);
+            ctx.lineTo(-w, w);
+            ctx.lineTo(-R, w);
+            ctx.lineTo(-R, -w);
+            ctx.lineTo(-w, -w);
+            ctx.closePath();
         }
 
-        function drawPlus(shape, colorStr) {
-            const size = shape.scale / 2;
-            ctx.beginPath();
-            ctx.moveTo(-size, 0);
-            ctx.lineTo(size, 0);
-            ctx.moveTo(0, -size);
-            ctx.lineTo(0, size);
-            ctx.stroke();
+        function drawPlus(shape) {
+            const R = shape.scale / 2;
+            const w = R * 0.32;  // arm thickness: bold but still plus-shaped
+            tracePlusPath(R, w);
+            if (shape.filled) {
+                ctx.fill();
+            } else {
+                ctx.stroke();
+            }
         }
 
-        function drawBars(shape, colorStr) {
-            // Draw 3 vertical bars of varying heights
-            const barWidth = shape.scale / 6;
-            const maxHeight = shape.scale;
-            
-            for (let i = -1; i <= 1; i++) {
-                const height = maxHeight * (0.3 + prng() * 0.7);
-                const x = i * barWidth * 1.5;
+        function drawX(shape) {
+            const R = shape.scale / 2;
+            const w = R * 0.32;
+            // An X is just a plus rotated 45 degrees. We rotate the POINTS
+            // mathematically (not the canvas), so shapes still never rotate.
+            const c = Math.SQRT1_2;  // cos(45°) = sin(45°) = √2/2
+            const points = [
+                [-w, -R], [w, -R], [w, -w], [R, -w], [R, w], [w, w],
+                [w, R], [-w, R], [-w, w], [-R, w], [-R, -w], [-w, -w]
+            ];
+            ctx.beginPath();
+            points.forEach(([px, py], i) => {
+                const rx = px * c - py * c;
+                const ry = px * c + py * c;
+                if (i === 0) ctx.moveTo(rx, ry);
+                else ctx.lineTo(rx, ry);
+            });
+            ctx.closePath();
+            if (shape.filled) {
+                ctx.fill();
+            } else {
+                ctx.stroke();
+            }
+        }
+
+        function drawBars(shape) {
+            // Bar COUNT ← mid-band energy (3 to 8 bars).
+            // Bar HEIGHTS ← live frequency spectrum bins (each shape listens
+            // at its own spectrumOffset), or its fixed random levels when
+            // audio is not running.
+            const count = 3 + Math.floor(features.mid * settings.sensitivity * 5);
+            const barWidth = shape.scale / (count * 1.6);
+            const binCount = frequencyData ? frequencyData.length : 0;
+
+            for (let i = 0; i < count; i++) {
+                let level;
+                if (isRunning && binCount > 0) {
+                    // Sample a real spectrum bin (spread bins apart so
+                    // neighbor bars show different frequencies)
+                    const bin = (shape.spectrumOffset + i * 8) % binCount;
+                    level = frequencyData[bin] / 255;
+                } else {
+                    level = shape.barLevels[i % shape.barLevels.length];
+                }
+                const height = Math.max(4, level * shape.scale * 1.6);
+                const x = (i - (count - 1) / 2) * barWidth * 1.6;
                 ctx.beginPath();
                 ctx.rect(x - barWidth / 2, -height / 2, barWidth, height);
                 if (shape.filled) {
@@ -1445,16 +1534,19 @@
             }
         }
 
-        function drawLines(shape, colorStr) {
-            // Draw 3 horizontal lines
-            const width = shape.scale;
-            const spacing = shape.scale / 4;
-            
-            for (let i = -1; i <= 1; i++) {
-                const y = i * spacing;
+        function drawLines(shape) {
+            // Line COUNT ← treble energy (2 to 6 lines).
+            // Line LENGTHS ← the shape's fixed random levels, so each
+            // line differs but never flickers frame-to-frame.
+            const count = 2 + Math.floor(features.treble * settings.sensitivity * 4);
+            const spacing = shape.scale / (count + 1);
+
+            for (let i = 0; i < count; i++) {
+                const y = (i - (count - 1) / 2) * spacing;
+                const len = shape.scale * (0.25 + 0.75 * shape.barLevels[i % 8]);
                 ctx.beginPath();
-                ctx.moveTo(-width / 2, y);
-                ctx.lineTo(width / 2, y);
+                ctx.moveTo(-len / 2, y);
+                ctx.lineTo(len / 2, y);
                 ctx.stroke();
             }
         }
