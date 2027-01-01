@@ -433,25 +433,25 @@
                 <div class="slider-group">
                     <div class="slider-label">
                         <span>Sensitivity</span>
-                        <span class="slider-value" id="sensitivity-value">1.0</span>
+                        <span class="slider-value" id="sensitivity-value">0.60</span>
                     </div>
-                    <input type="range" id="sensitivity" min="0.1" max="3" step="0.1" value="1">
+                    <input type="range" id="sensitivity" min="0.1" max="3" step="0.1" value="0.6">
                 </div>
                 
                 <div class="slider-group">
                     <div class="slider-label">
                         <span>Chaos</span>
-                        <span class="slider-value" id="chaos-value">0.5</span>
+                        <span class="slider-value" id="chaos-value">0.65</span>
                     </div>
-                    <input type="range" id="chaos" min="0" max="1" step="0.05" value="0.5">
+                    <input type="range" id="chaos" min="0" max="1" step="0.05" value="0.65">
                 </div>
                 
                 <div class="slider-group">
                     <div class="slider-label">
                         <span>Smoothing</span>
-                        <span class="slider-value" id="smoothing-value">0.8</span>
+                        <span class="slider-value" id="smoothing-value">0.00</span>
                     </div>
-                    <input type="range" id="smoothing" min="0" max="0.95" step="0.05" value="0.8">
+                    <input type="range" id="smoothing" min="0" max="0.95" step="0.05" value="0">
                 </div>
             </div>
 
@@ -501,8 +501,8 @@
                     <button class="shape-btn active" data-shape="lines">Lines</button>
                 </div>
                 <div class="hint">
-                    A 60×60 single-dot grid uses 64 frequency bands. Size, line weight,
-                    and strobe react independently; other shapes respawn every 0.8–2.4 seconds.
+                    Dots form a centered radial field; volume controls how far from the center they light up.
+                    Other shapes use fixed random sizes from 1–200 and respawn every 0.8–2.4 seconds.
                 </div>
             </div>
 
@@ -623,12 +623,13 @@
         const REDUCED_MOTION = window.matchMedia &&
             window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-        // A responsive 60 x 60 grid of single dots, driven by 64 audio bands.
-        const GRID_SIZE = 60;
+        // A centered radial field of single dots, driven by 64 audio bands.
+        const RADIAL_RINGS = 60;
+        const RADIAL_SEGMENTS = 60;
         const FREQUENCY_BAND_COUNT = 64;
         let gridDots = [];
-        let gridCellWidth = 0;
-        let gridCellHeight = 0;
+        let radialMaxRadius = 0;
+        let radialVolume = 0;
         let gridPrng = null;
         const bandEnergies = new Float32Array(FREQUENCY_BAND_COUNT);
         const bandFluxes = new Float32Array(FREQUENCY_BAND_COUNT);
@@ -641,9 +642,9 @@
 
         // User settings
         const settings = {
-            sensitivity: 1.0,          // Multiplier for audio reactivity
-            chaos: 0.5,                // Spawn randomness and variation
-            smoothing: 0.8,            // AnalyserNode smoothing
+            sensitivity: 0.6,          // Multiplier for audio reactivity
+            chaos: 0.65,               // Spawn randomness and variation
+            smoothing: 0.0,            // AnalyserNode smoothing
             color: 'B',                // Current color (R/G/B/W)
             outputWidth: 1920,         // Canvas width
             outputHeight: 1080,        // Canvas height
@@ -1246,8 +1247,9 @@
             
            Shapes keep a fixed random position for a short 0.8-2.4 second
            lifetime, then respawn elsewhere. They never rotate. Every shape
-           has independent sound-driven state:
-           - size       ← own band/gain, 0-200%; 100% = a 500 px base
+           has independent state:
+           - size       ← fixed random integer 1-200; 100 = a 500 px base,
+                           with no audio-driven scaling animation
            - opacity    ← treble/RMS, quantized independently to 0, 0.5, or 1
            - fill       ← each shape's own spectrum bin and random thresholds
            - line width ← own base/gain + local mids and flux
@@ -1256,9 +1258,10 @@
            - layer order← bass/treble ratio
            - lines      ← full-canvas horizontal/vertical grid; counts from
                            treble/mid energy
-           - dot grid   ← 60 x 60 single dots on any canvas size; 64 logarithmic
-                           frequency bands drive size/opacity/fill/weight/blend,
-                           and band flux triggers individual dot strobes
+           - dot grid   ← 60 rings x 60 segments, centered on any canvas size;
+                           RMS volume sets the illuminated radius from the center.
+                           64 logarithmic bands shape each lit dot, and band flux
+                           triggers individual dot strobes
            - shape type ← noisy/bright sound favors angular shapes
                            (X, +, lines); tonal sound favors circle/square
            - spawn rate ← RMS + bass + flux + chaos + onset bursts
@@ -1291,7 +1294,7 @@
             // Fixed seeded position for this shape's short lifetime.
             const x = randomRange(0, settings.outputWidth);
             const y = randomRange(0, settings.outputHeight);
-            const sizePercent = randomRange(10, 60);
+            const sizePercent = randomInt(1, 200);
             const lineBase = randomRange(0.5, 3);
 
             return {
@@ -1299,10 +1302,6 @@
                 x: x,
                 y: y,
                 sizePercent: sizePercent,
-                sizeBase: randomRange(20, 80),
-                sizeGain: randomRange(60, 160),
-                sizeBand: randomChoice(['bass', 'mid', 'treble', 'spectrum']),
-                sizeOffset: randomInt(0, 64),
                 scale: BASE_SHAPE_SIZE * (sizePercent / 100),
                 opacity: randomChoice([0, 0.5, 1]),
                 opacityBias: prng(),
@@ -1402,15 +1401,8 @@
         function updateShape(shape, dt) {
             ageShape(shape, dt, performance.now(), true);
 
-            // Each shape follows its own band and gain. sizePercent=100 is
-            // always a 500 px base; the allowed range is 0-200 (0-1000 px).
-            const bandLevel = shape.sizeBand === 'spectrum'
-                ? getSpectrumLevel(shape, shape.sizeOffset)
-                : features[shape.sizeBand];
-            const sizeDrive = Math.max(0, bandLevel * settings.sensitivity);
-            const targetSize = Math.max(0, Math.min(200,
-                shape.sizeBase + sizeDrive * shape.sizeGain));
-            shape.sizePercent += (targetSize - shape.sizePercent) * Math.min(1, dt * 8);
+            // sizePercent is a fixed random integer from 1-200. drawShape
+            // converts it to pixels without any audio-driven scaling animation.
 
             // Discrete opacity, with a fixed per-shape bias. No life fade and
             // no continuous opacity values are used.
@@ -1556,7 +1548,8 @@
         }
 
         function drawShape(shape) {
-            // Size is sound-driven per shape; 100% always means a 500 px base.
+            // Fixed random size: 100% always means a 500 px base, with no
+            // audio-driven scaling animation.
             shape.scale = BASE_SHAPE_SIZE * (shape.sizePercent / 100);
 
             // Individual strobe may raise this shape to half/full opacity,
@@ -1675,21 +1668,30 @@
             }
         }
 
-        // Build one single dot per cell of a responsive 60 x 60 grid.
+        // Build 60 concentric rings with 60 single dots per ring. Low bands
+        // start near the center; higher bands continue toward the outside.
         function buildGrid() {
-            gridCellWidth = canvas.width / GRID_SIZE;
-            gridCellHeight = canvas.height / GRID_SIZE;
+            radialMaxRadius = Math.min(canvas.width, canvas.height) * 0.48;
+            radialVolume = 0;
             gridPrng = mulberry32((currentSeed ^ 0x9e3779b9) >>> 0);
             gridDots = [];
 
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height / 2;
             let index = 0;
-            for (let row = 0; row < GRID_SIZE; row++) {
-                for (let col = 0; col < GRID_SIZE; col++) {
+            for (let ring = 0; ring < RADIAL_RINGS; ring++) {
+                const distance = (ring + 1) / RADIAL_RINGS;
+                const ringRadius = distance * radialMaxRadius;
+                const angleOffset = (ring % 2) * Math.PI / RADIAL_SEGMENTS;
+
+                for (let segment = 0; segment < RADIAL_SEGMENTS; segment++) {
+                    const angle = (segment / RADIAL_SEGMENTS) * Math.PI * 2 + angleOffset;
                     const band = Math.min(FREQUENCY_BAND_COUNT - 1,
-                        Math.floor(index * FREQUENCY_BAND_COUNT / (GRID_SIZE * GRID_SIZE)));
+                        Math.floor(index * FREQUENCY_BAND_COUNT / (RADIAL_RINGS * RADIAL_SEGMENTS)));
                     gridDots.push({
-                        x: (col + 0.5) * gridCellWidth,
-                        y: (row + 0.5) * gridCellHeight,
+                        x: centerX + Math.cos(angle) * ringRadius,
+                        y: centerY + Math.sin(angle) * ringRadius,
+                        distance: distance,
                         band: band,
                         phase: gridPrng(),
                         gain: 0.5 + gridPrng() * 1.5,
@@ -1700,6 +1702,7 @@
                         radius: 0,
                         opacity: 0,
                         filled: false,
+                        lit: false,
                         lineWidth: 1,
                         blendMode: 'source-over',
                         strobeLevel: 0,
@@ -1717,13 +1720,17 @@
             return item.opacity;
         }
 
-        // Each dot listens to its assigned frequency band. Energy controls
-        // size/opacity/fill/weight/blend; band flux triggers individual strobes.
+        // RMS volume controls how far from the center dots illuminate.
+        // Band energy shapes each lit dot; band flux triggers local strobes.
         function updateGridDots(dt, now) {
             if (!settings.enabledShapes.dots) return;
             const audioActive = isRunning && analyser;
-            const maxRadius = Math.max(0.5, Math.min(gridCellWidth, gridCellHeight) * 0.45);
+            const targetVolume = audioActive
+                ? Math.min(1, features.rms * settings.sensitivity * 6)
+                : 0;
+            radialVolume += (targetVolume - radialVolume) * Math.min(1, dt * 8);
 
+            const maxDotRadius = Math.max(0.5, radialMaxRadius / RADIAL_RINGS * 0.35);
             for (const dot of gridDots) {
                 const energy = audioActive
                     ? Math.min(1, bandEnergies[dot.band] * settings.sensitivity)
@@ -1731,15 +1738,18 @@
                 const flux = audioActive
                     ? Math.min(1, bandFluxes[dot.band] * settings.sensitivity * 4)
                     : 0;
-                const targetRadius = audioActive
-                    ? Math.min(maxRadius, maxRadius * (0.05 + energy * dot.gain * 0.75))
+                const lit = audioActive && dot.distance <= radialVolume;
+                const edge = lit && Math.abs(dot.distance - radialVolume) < 0.025;
+                dot.lit = lit;
+
+                const targetRadius = lit
+                    ? Math.min(maxDotRadius, maxDotRadius * (0.08 + energy * dot.gain * 0.75))
                     : 0;
                 dot.radius += (targetRadius - dot.radius) * Math.min(1, dt * 12);
-                dot.opacity = audioActive
-                    ? quantizeOpacity(0.05 + energy * 1.2 + flux * 1.5 +
-                        (dot.phase - 0.5) * 0.6)
-                    : 0;
-                dot.filled = energy > dot.threshold || flux > dot.threshold * 0.5;
+                dot.opacity = !lit ? 0
+                    : edge ? 0.5
+                    : (energy > dot.threshold || flux > dot.threshold * 0.5) ? 1 : 0.5;
+                dot.filled = lit && (energy > dot.threshold || flux > dot.threshold * 0.5);
                 dot.lineWidth = Math.min(8,
                     0.5 + energy * (1 + dot.gain) + flux * (2 + dot.gain * 2));
 
@@ -1761,7 +1771,7 @@
                         dot.strobeLevel = 0;
                     }
                 }
-                if (audioActive && features.onset && dot.strobeLevel === 0 &&
+                if (lit && audioActive && features.onset && dot.strobeLevel === 0 &&
                     now >= dot.strobeNext && flux > dot.strobeThreshold && dot.phase < flux) {
                     dot.strobeLevel = 1;
                     dot.strobeUntil = now + dot.strobeHold;
@@ -1776,6 +1786,7 @@
             ctx.save();
 
             for (const dot of gridDots) {
+                if (!dot.lit) continue;
                 const alpha = getEffectiveOpacity(dot);
                 if (alpha === 0 || dot.radius <= 0.01) continue;
                 const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
