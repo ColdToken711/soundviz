@@ -485,7 +485,7 @@
                 <div class="section-title">Blend Mode</div>
                 <select id="blend-mode">
                     <option value="auto" selected>Auto (from sound)</option>
-                    <option value="normal">Normal</option>
+                    <option value="source-over">Normal</option>
                     <option value="multiply">Multiply</option>
                     <option value="screen">Screen</option>
                     <option value="lighter">Add (lighter)</option>
@@ -706,9 +706,12 @@
                 timeData = new Uint8Array(bufferLength);
                 prevSpectrum = new Float32Array(bufferLength);
                 
-                // Connect analyser to destination (speakers)
-                // We DON'T connect source directly - that would cause feedback
-                analyser.connect(audioContext.destination);
+                // NOTE: we do NOT connect the analyser to the speakers here.
+                // Routing mic input to speakers causes loud feedback screeching,
+                // and routing tab audio causes an echo (the tab already plays
+                // its own sound). Only FILE playback connects to the speakers
+                // (see startFile), because the <audio> element's sound is
+                // re-routed into Web Audio and would otherwise be silent.
             }
             
             // Resume the context (needed if it was suspended)
@@ -763,8 +766,12 @@
                 // Create MediaElementSource (connects audio element to Web Audio)
                 audioSource = audioContext.createMediaElementSource(audioElement);
                 
-                // Connect: audio element → analyser
+                // Connect: audio element → analyser → speakers
+                // (file playback needs the speaker connection to be audible,
+                // because createMediaElementSource re-routes the <audio>
+                // element's output into Web Audio)
                 audioSource.connect(analyser);
+                analyser.connect(audioContext.destination);
                 
                 // Play the audio
                 await audioElement.play();
@@ -794,11 +801,10 @@
                 // Check if audio track exists
                 const audioTracks = mediaStream.getAudioTracks();
                 if (audioTracks.length === 0) {
-                    alert('No audio track found. Make sure to:
-1. Select a browser tab
-2. Check "Share tab audio" checkbox
-
-Tab audio only works in Chrome.');
+                    alert('No audio track found. Make sure to:\n' +
+                        '1. Select a browser tab\n' +
+                        '2. Check the "Share tab audio" checkbox\n\n' +
+                        'Tab audio only works in Chrome.');
                     mediaStream.getTracks().forEach(t => t.stop());
                     return false;
                 }
@@ -829,6 +835,11 @@ Tab audio only works in Chrome.');
         // Stop all audio
         function stopAudio() {
             isRunning = false;
+
+            // Disconnect analyser from speakers (added during file playback)
+            if (analyser) {
+                try { analyser.disconnect(); } catch (e) { /* already disconnected */ }
+            }
             
             // Stop microphone/stream
             if (mediaStream) {
@@ -1107,7 +1118,7 @@ Tab audio only works in Chrome.');
                 filled: prng() > 0.5,            // Filled or outline?
                 lineWidth: randomRange(1, 5),    // Outline thickness
                 color: settings.color,            // R/G/B/W
-                blendMode: 'normal',              // Canvas blend mode
+                blendMode: 'source-over',         // Canvas blend mode ('source-over' = normal)
                 layer: 0,                         // Z-order (draw order)
                 life: 1.0,                        // Lifespan (fades out)
                 maxLife: randomRange(3, 8),       // Seconds to live
@@ -1176,7 +1187,7 @@ Tab audio only works in Chrome.');
             if (settings.blendMode === 'auto') {
                 // Low centroid (bass) = normal, High centroid (treble) = screen/add
                 if (features.centroid < 500) {
-                    shape.blendMode = 'normal';
+                    shape.blendMode = 'source-over';
                 } else if (features.centroid < 2000) {
                     shape.blendMode = 'multiply';
                 } else if (features.centroid < 5000) {
@@ -1204,23 +1215,30 @@ Tab audio only works in Chrome.');
             shape.color = settings.color;
         }
 
+        // Fractional spawn accumulator: shapes-per-second can be fractional,
+        // so we accumulate partial spawns each frame and spawn whole shapes
+        // when the accumulator crosses 1. This guarantees a steady spawn rate
+        // even when the sound is quiet (the old code rounded down to zero).
+        let spawnAccumulator = 0;
+
         function spawnShapes(dt) {
-            // Spawn rate based on RMS and onset
-            let spawnCount = 0;
-            
-            // Base spawn rate from RMS
-            if (features.rms > 0.01) {
-                spawnCount += Math.floor(features.rms * settings.sensitivity * 3);
-            }
-            
+            // Calculate spawn RATE (shapes per second), not a per-frame count.
+            // Baseline of 3/sec so there is always some visual activity.
+            let rate = 3;
+            rate += features.rms * settings.sensitivity * 60;  // louder = more shapes
+            rate += settings.chaos * 15;                        // chaos = more shapes
+            rate += features.bass * settings.sensitivity * 20;  // bass = more shapes
+
+            // Accumulate fractional spawns and spawn whole shapes
+            spawnAccumulator += rate * dt;
+            let spawnCount = Math.floor(spawnAccumulator);
+            spawnAccumulator -= spawnCount;
+
             // Bonus spawns on beats
             if (features.onset) {
                 spawnCount += randomInt(2, 5);
             }
-            
-            // Chaos increases spawn rate
-            spawnCount += Math.floor(settings.chaos * 2 * dt * 60);
-            
+
             // Limit total shapes
             for (let i = 0; i < spawnCount && shapes.length < MAX_SHAPES; i++) {
                 const shape = createShape();
@@ -1243,19 +1261,55 @@ Tab audio only works in Chrome.');
             ctx.globalCompositeOperation = 'source-over';
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            
+
+            // Idle hint: when audio has never been started and there are no
+            // shapes, show a gentle pulsing circle + "press start" message so
+            // the page doesn't look broken (pure black = looks like a bug).
+            if (!isRunning && shapes.length === 0) {
+                drawIdleHint();
+                return;
+            }
+
             // Sort shapes by layer (back to front)
             const sortedShapes = [...shapes].sort((a, b) => a.layer - b.layer);
-            
+
             // Draw each shape
             for (const shape of sortedShapes) {
                 if (shape.life <= 0) continue;
-                
+
                 drawShape(shape);
             }
-            
+
             // Remove dead shapes
             shapes = shapes.filter(s => s.life > 0);
+        }
+
+        // Draw a pulsing circle and hint text when audio is not running
+        function drawIdleHint() {
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2;
+            const t = performance.now() / 1000;
+            const pulse = 0.5 + 0.5 * Math.sin(t * 2);  // 0..1, ~2s period
+            const radius = 60 + pulse * 30;
+            const color = COLORS[settings.color];
+
+            ctx.save();
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${0.25 + pulse * 0.4})`;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = `rgba(255, 255, 255, ${0.4 + pulse * 0.4})`;
+            ctx.font = `${Math.round(canvas.width / 40)}px 'Segoe UI', system-ui, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('SOUNDVIZ', cx, cy + radius + 60);
+            ctx.font = `${Math.round(canvas.width / 80)}px 'Segoe UI', system-ui, sans-serif`;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+            ctx.fillText('Pick an audio source, then press Start Audio', cx, cy + radius + 100);
+            ctx.restore();
         }
 
         function drawShape(shape) {
@@ -1600,6 +1654,14 @@ Tab audio only works in Chrome.');
                 if (success) {
                     isRunning = true;
                     updateUIState();
+                    // Debug info: check the browser console (F12) if the
+                    // visualization doesn't appear. You should see
+                    // "state: running" and non-zero RMS values when sound plays.
+                    console.log('[SOUNDVIZ] Audio started. Source:', source,
+                        '| AudioContext state:', audioContext.state,
+                        '| sampleRate:', audioContext.sampleRate);
+                } else {
+                    console.warn('[SOUNDVIZ] Audio source failed to start:', source);
                 }
             } catch (err) {
                 console.error('Start audio error:', err);
@@ -1621,22 +1683,33 @@ Tab audio only works in Chrome.');
             ============================================================ */
 
         let lastFrameTime = performance.now();
+        let lastDebugLog = 0;
 
         function mainLoop() {
             const now = performance.now();
             const dt = Math.min((now - lastFrameTime) / 1000, 0.1); // Cap at 100ms
             lastFrameTime = now;
-            
+
             if (isRunning && analyser) {
                 // Step 1: Analyze audio
                 analyzeAudio();
-                
+
                 // Step 2: Spawn new shapes based on audio
                 spawnShapes(dt);
-                
+
                 // Step 3: Update all shapes
                 for (const shape of shapes) {
                     updateShape(shape, dt);
+                }
+
+                // Throttled debug log (every 2s): if RMS stays at 0.000 while
+                // sound is playing, the audio source isn't reaching the analyser.
+                if (now - lastDebugLog > 2000) {
+                    lastDebugLog = now;
+                    console.log('[SOUNDVIZ] RMS:', features.rms.toFixed(4),
+                        '| bass:', features.bass.toFixed(3),
+                        '| shapes:', shapes.length,
+                        '| ctx:', audioContext.state);
                 }
             }
             
