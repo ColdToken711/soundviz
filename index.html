@@ -302,6 +302,15 @@
             font-weight: bold;
         }
 
+        #readout-input {
+            max-width: 190px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            text-align: right;
+            font-size: 10px;
+        }
+
         /* Status indicator */
         .status {
             display: flex;
@@ -399,7 +408,7 @@
                 
                 <!-- Input source picker -->
                 <select id="input-source">
-                    <option value="mic">Microphone / Audio Device</option>
+                    <option value="mic">Microphone / System audio input</option>
                     <option value="file">Audio File</option>
                     <option value="tab" id="tab-option">Browser Tab Audio</option>
                 </select>
@@ -521,6 +530,10 @@
                 <div class="section-title">Readout</div>
                 <div class="readout">
                     <div class="readout-row">
+                        <span class="readout-label">Input</span>
+                        <span class="readout-value" id="readout-input">--</span>
+                    </div>
+                    <div class="readout-row">
                         <span class="readout-label">RMS</span>
                         <span class="readout-value" id="readout-rms">0.000</span>
                     </div>
@@ -584,6 +597,8 @@
         let audioSource = null;        // Connects audio to analyser
         let monitorGain = null;        // Zero-gain node: keeps graph alive, silent output
         let isRunning = false;         // Is audio currently running?
+        let isStarting = false;        // Prevents double tab-picker/start requests
+        let activeInputLabel = '';     // Actual source opened by the browser
 
         // Audio analysis data arrays
         let frequencyData = null;      // Frequency spectrum data
@@ -753,15 +768,12 @@
         // Start microphone/audio device input
         async function startMicrophone(deviceId) {
             try {
-                // Build constraints for getUserMedia.
-                // 'ideal' (not 'exact') means: if the saved device was
-                // unplugged, fall back to the default mic instead of failing.
-                // We also disable audio "enhancements" (echo cancellation,
-                // noise suppression, auto gain) because they can filter out
-                // quiet or musical input, and we want the RAW signal.
+                // An explicit device uses 'exact', never 'ideal': selecting
+                // BlackHole must never silently fall back to the built-in mic.
+                // Audio enhancements are disabled so we capture the raw signal.
                 const constraints = {
                     audio: {
-                        deviceId: deviceId ? { ideal: deviceId } : undefined,
+                        deviceId: deviceId ? { exact: deviceId } : undefined,
                         echoCancellation: false,
                         noiseSuppression: false,
                         autoGainControl: false
@@ -769,25 +781,48 @@
                     video: false
                 };
 
-                // Request microphone access
                 mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
 
-                // Create a source node from the microphone stream
-                microphone = audioContext.createMediaStreamSource(mediaStream);
+                const track = mediaStream.getAudioTracks()[0];
+                if (!track) throw new Error('The selected input has no audio track.');
 
-                // Connect microphone → analyser (→ silent monitor → speakers)
+                // Verify the browser really opened the requested device when
+                // it exposes the device ID on the resulting track.
+                const trackSettings = track.getSettings ? track.getSettings() : {};
+                if (deviceId && trackSettings.deviceId &&
+                    trackSettings.deviceId !== deviceId) {
+                    throw new Error('Browser opened "' + track.label +
+                        '" instead of the selected input.');
+                }
+
+                microphone = audioContext.createMediaStreamSource(mediaStream);
                 microphone.connect(analyser);
                 if (monitorGain) monitorGain.gain.value = 0;
 
-                // Log which device we actually got, for troubleshooting
-                const track = mediaStream.getAudioTracks()[0];
-                console.log('[SOUNDVIZ] Mic active. Device:', track.label,
-                    '| settings:', JSON.stringify(track.getSettings()));
+                activeInputLabel = track.label ||
+                    (deviceId ? 'Selected audio input' : 'Default audio input');
+                console.log('[SOUNDVIZ] Input active. Device:', activeInputLabel,
+                    '| settings:', JSON.stringify(trackSettings));
+                updateReadout();
 
                 return true;
             } catch (err) {
-                console.error('Microphone error:', err);
-                alert('Could not access microphone. Please grant permission and try again.\n\nError: ' + err.message);
+                if (mediaStream) {
+                    mediaStream.getTracks().forEach(t => t.stop());
+                    mediaStream = null;
+                }
+                if (microphone) {
+                    microphone.disconnect();
+                    microphone = null;
+                }
+                activeInputLabel = '';
+                console.error('Audio input error:', err);
+
+                const message = deviceId
+                    ? 'The selected input could not be opened. Check that it is connected and selected; SOUNDVIZ will not fall back to another microphone.'
+                    : 'Could not access the audio input. Grant microphone permission and try again.';
+                alert(message + '\n\nError: ' + err.message);
+                updateReadout();
                 return false;
             }
         }
@@ -820,7 +855,9 @@
                 
                 // Play the audio
                 await audioElement.play();
-                
+                activeInputLabel = 'File: ' + file.name;
+                updateReadout();
+
                 return true;
             } catch (err) {
                 console.error('File playback error:', err);
@@ -831,10 +868,11 @@
 
         // Start browser tab audio capture
         async function startTabAudio() {
+            let streamPromise = null;
             try {
-                // getDisplayMedia can capture tab audio (Chrome only)
-                // We need video:true even though we only want audio
-                mediaStream = await navigator.mediaDevices.getDisplayMedia({
+                // Call getDisplayMedia BEFORE any other await so Chrome sees
+                // the original user gesture, including dropdown selection.
+                streamPromise = navigator.mediaDevices.getDisplayMedia({
                     video: true,
                     audio: {
                         echoCancellation: false,
@@ -842,8 +880,12 @@
                         autoGainControl: false
                     }
                 });
-                
-                // Check if audio track exists
+
+                // Initialize audio in parallel; Promise.all also handles a
+                // cancelled picker without an unhandled promise rejection.
+                const [, stream] = await Promise.all([initAudio(), streamPromise]);
+                mediaStream = stream;
+
                 const audioTracks = mediaStream.getAudioTracks();
                 if (audioTracks.length === 0) {
                     alert('No audio track found. Make sure to:\n' +
@@ -851,26 +893,43 @@
                         '2. Check the "Share tab audio" checkbox\n\n' +
                         'Tab audio only works in Chrome.');
                     mediaStream.getTracks().forEach(t => t.stop());
+                    mediaStream = null;
                     return false;
                 }
-                
-                // Create source from the display stream
+
                 microphone = audioContext.createMediaStreamSource(mediaStream);
-                
-                // Connect: tab audio → analyser (→ silent monitor → speakers)
                 microphone.connect(analyser);
                 if (monitorGain) monitorGain.gain.value = 0;
-                
-                // Handle stream ending (user clicks "Stop sharing")
-                mediaStream.getVideoTracks()[0].addEventListener('ended', () => {
-                    stopAudio();
-                });
-                
+                activeInputLabel = 'Browser tab audio';
+
+                const videoTrack = mediaStream.getVideoTracks()[0];
+                if (videoTrack) {
+                    videoTrack.addEventListener('ended', () => stopAudio());
+                }
+
+                console.log('[SOUNDVIZ] Input active. Device: Browser tab audio');
+                updateReadout();
                 return true;
             } catch (err) {
+                // If initialization failed while the picker later succeeded,
+                // stop that late-arriving stream too.
+                if (streamPromise) {
+                    streamPromise.then(stream => {
+                        stream.getTracks().forEach(t => t.stop());
+                    }).catch(() => {});
+                }
+                if (mediaStream) {
+                    mediaStream.getTracks().forEach(t => t.stop());
+                    mediaStream = null;
+                }
+                if (microphone) {
+                    microphone.disconnect();
+                    microphone = null;
+                }
+                activeInputLabel = '';
                 console.error('Tab capture error:', err);
                 if (err.name === 'NotAllowedError') {
-                    // User cancelled - don't show error
+                    // User cancelled, or Chrome blocked the request.
                     return false;
                 }
                 alert('Could not capture tab audio.\n\nMake sure you:\n1. Use Chrome\n2. Select a tab\n3. Check "Share tab audio"\n\nError: ' + err.message);
@@ -881,6 +940,7 @@
         // Stop all audio
         function stopAudio() {
             isRunning = false;
+            activeInputLabel = '';
             silentStrikes = 0;
             strobeFlash = 0;
             strobeLines = [];
@@ -919,6 +979,7 @@
             
             // Update UI
             updateUIState();
+            updateReadout();
         }
 
         // Enumerate available audio input devices
@@ -933,16 +994,22 @@
                 const devices = await navigator.mediaDevices.enumerateDevices();
                 const audioInputs = devices.filter(d => d.kind === 'audioinput');
                 
-                // Populate the device picker dropdown
+                // Populate the device picker dropdown without discarding the
+                // user's current BlackHole/microphone selection on a refresh.
                 const picker = document.getElementById('device-picker');
+                const previousDeviceId = picker.value;
                 picker.innerHTML = '<option value="">Default device</option>';
-                
+
                 audioInputs.forEach((device, index) => {
                     const option = document.createElement('option');
                     option.value = device.deviceId;
                     option.textContent = device.label || `Device ${index + 1}`;
                     picker.appendChild(option);
                 });
+
+                if (audioInputs.some(d => d.deviceId === previousDeviceId)) {
+                    picker.value = previousDeviceId;
+                }
                 
                 return audioInputs;
             } catch (err) {
@@ -1688,7 +1755,15 @@
             
             // === Input Source Picker ===
             const sourcePicker = document.getElementById('input-source');
-            sourcePicker.addEventListener('change', updateSourceUI);
+            sourcePicker.addEventListener('change', () => {
+                updateSourceUI();
+                // Selecting Tab Audio is itself a user gesture: open Chrome's
+                // picker immediately instead of waiting for Start Audio.
+                if (sourcePicker.value === 'tab') {
+                    if (isRunning) stopAudio();
+                    startAudio();
+                }
+            });
             
             // === Device Picker ===
             document.getElementById('device-picker').addEventListener('change', () => {
@@ -1800,25 +1875,35 @@
         }
 
         // Update UI based on selected input source
-        function updateSourceUI() {
+        function updateSourceUI(refreshDevices = true) {
             const source = document.getElementById('input-source').value;
             const devicePicker = document.getElementById('device-picker');
             const fileInput = document.getElementById('file-input');
             const hint = document.getElementById('source-hint');
-            
+            const startButton = document.getElementById('btn-start');
+
             // Hide all source-specific controls
             devicePicker.style.display = 'none';
             fileInput.style.display = 'none';
-            
+            hint.style.color = '';
+            hint.style.whiteSpace = '';
+            startButton.textContent = source === 'tab' ? 'Choose Tab & Start' : 'Start Audio';
+
             if (source === 'mic') {
                 devicePicker.style.display = 'block';
-                hint.textContent = 'Select your microphone or audio device (e.g., BlackHole for system audio on Mac).';
-                enumerateDevices();
+                hint.innerHTML = 'For Mac system audio: set macOS <strong>Output</strong> to ' +
+                    '<strong>Multi-Output Device</strong> (speakers + BlackHole), then select ' +
+                    '<strong>BlackHole 2ch</strong> here. Multi-Output Device is output-only. ' +
+                    'Chrome may label BlackHole as “Microphone”.';
+                if (refreshDevices) enumerateDevices();
             } else if (source === 'file') {
                 fileInput.style.display = 'block';
                 hint.textContent = 'Choose an audio file (MP3, WAV, OGG, etc.).';
             } else if (source === 'tab') {
-                hint.innerHTML = 'Chrome only: After clicking Start, select a tab and CHECK "Share tab audio".';
+                hint.textContent = isRunning
+                    ? 'Capturing browser tab audio. Stop sharing in Chrome to end capture.'
+                    : 'Chrome should open its tab picker now. Select a tab and check ' +
+                      '"Share tab audio". If it does not open, click Choose Tab & Start.';
             }
         }
 
@@ -1857,12 +1942,18 @@
             const btnStop = document.getElementById('btn-stop');
             const statusDot = document.getElementById('status-dot');
             const statusText = document.getElementById('status-text');
-            
+            document.getElementById('input-source').disabled = isStarting;
+
             if (isRunning) {
                 btnStart.disabled = true;
                 btnStop.disabled = false;
                 statusDot.classList.add('active');
                 statusText.textContent = 'Audio running';
+            } else if (isStarting) {
+                btnStart.disabled = true;
+                btnStop.disabled = true;
+                statusDot.classList.remove('active');
+                statusText.textContent = 'Waiting for audio source…';
             } else {
                 btnStart.disabled = false;
                 btnStop.disabled = true;
@@ -1873,6 +1964,10 @@
 
         // Update readout display
         function updateReadout() {
+            const inputReadout = document.getElementById('readout-input');
+            inputReadout.textContent = activeInputLabel || '--';
+            inputReadout.title = activeInputLabel;
+
             // 4 decimals: quiet signals (0.0050) stay visible instead of
             // rounding to 0.000, which helps troubleshooting mic issues.
             document.getElementById('readout-rms').textContent = features.rms.toFixed(4);
@@ -1896,13 +1991,14 @@
             let checklist = '';
             if (source === 'mic') {
                 checklist =
-                    'No signal from the microphone. Check that:\n' +
+                    'No signal from "' + (activeInputLabel || 'selected input') + '". Check that:\n' +
                     '1. Your OS mic permission is ALLOWED for this browser\n' +
                     '   (macOS: System Settings → Privacy → Microphone)\n' +
                     '2. The correct input device is selected above\n' +
                     '3. Your input volume is turned up (OS sound settings)\n' +
-                    '4. If using BlackHole, audio is actually routed into it\n' +
-                    'Then speak or play music and watch the RMS readout.';
+                    '4. For BlackHole, macOS Output uses Multi-Output Device\n' +
+                    '   with BlackHole enabled (Multi-Output itself is output-only)\n' +
+                    'Then play system sound and watch the RMS readout.';
             } else if (source === 'tab') {
                 checklist =
                     'No signal from the tab. Check that:\n' +
@@ -1926,52 +2022,65 @@
             const hint = document.getElementById('source-hint');
             hint.style.color = '';
             hint.style.whiteSpace = '';
-            updateSourceUI();  // restore the normal hint text
+            updateSourceUI(false);  // restore hint without resetting device selection
         }
 
         // Main start audio function
         async function startAudio() {
+            if (isStarting || isRunning) return;
+
             const source = document.getElementById('input-source').value;
-            
+            isStarting = true;
+            updateUIState();
+
             try {
-                // Initialize audio context (must be from user gesture)
-                await initAudio();
-                
                 let success = false;
-                
-                if (source === 'mic') {
-                    const deviceId = document.getElementById('device-picker').value;
-                    success = await startMicrophone(deviceId || undefined);
-                } else if (source === 'file') {
-                    const fileInput = document.getElementById('file-input');
-                    if (fileInput.files.length === 0) {
-                        alert('Please choose an audio file first.');
-                        return;
-                    }
-                    success = await startFile(fileInput.files[0]);
-                } else if (source === 'tab') {
+
+                if (source === 'tab') {
+                    // startTabAudio calls getDisplayMedia before its first
+                    // await, preserving the selection/click user gesture.
                     success = await startTabAudio();
+                } else {
+                    // Microphone and file sources initialize audio first.
+                    await initAudio();
+
+                    if (source === 'mic') {
+                        const deviceId = document.getElementById('device-picker').value;
+                        success = await startMicrophone(deviceId || undefined);
+                    } else if (source === 'file') {
+                        const fileInput = document.getElementById('file-input');
+                        if (fileInput.files.length === 0) {
+                            alert('Please choose an audio file first.');
+                            return;
+                        }
+                        success = await startFile(fileInput.files[0]);
+                    }
                 }
-                
+
                 if (success) {
                     isRunning = true;
                     silentStrikes = 0;
                     strobeFlash = 0;
                     strobeLines = [];
                     lastStrobeTime = -1000;
-                    updateUIState();
-                    // Debug info: check the browser console (F12) if the
-                    // visualization doesn't appear. You should see
-                    // "state: running" and non-zero RMS values when sound plays.
                     console.log('[SOUNDVIZ] Audio started. Source:', source,
+                        '| input:', activeInputLabel,
                         '| AudioContext state:', audioContext.state,
                         '| sampleRate:', audioContext.sampleRate);
                 } else {
                     console.warn('[SOUNDVIZ] Audio source failed to start:', source);
+                    if (source === 'tab') {
+                        document.getElementById('source-hint').textContent =
+                            'Tab capture was cancelled or blocked. Click Choose Tab & Start to retry.';
+                    }
                 }
             } catch (err) {
                 console.error('Start audio error:', err);
                 alert('Failed to start audio:\n\n' + err.message);
+            } finally {
+                isStarting = false;
+                updateUIState();
+                updateReadout();
             }
         }
 
