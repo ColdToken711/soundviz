@@ -436,6 +436,17 @@
                     </div>
                     <input type="range" id="chaos" min="0" max="1" step="0.05" value="0.5">
                 </div>
+
+                <div class="slider-group">
+                    <div class="slider-label">
+                        <span>Strobe</span>
+                        <span class="slider-value" id="strobe-value">0.50</span>
+                    </div>
+                    <input type="range" id="strobe" min="0" max="1" step="0.05" value="0.5">
+                    <div class="hint">
+                        Full-screen flashes, capped at 3 per second. Set to 0 if you are sensitive to flashing lights.
+                    </div>
+                </div>
                 
                 <div class="slider-group">
                     <div class="slider-label">
@@ -604,6 +615,14 @@
         let shapes = [];               // Array of active shapes
         const MAX_SHAPES = 200;        // Maximum shapes on screen
 
+        // Strobe state. The interval limit keeps full-screen flashes at or
+        // below roughly 3 per second, even when beats arrive faster.
+        let strobeFlash = 0;           // Current flash strength, 0-1
+        let strobeLines = [];          // Full-canvas lines for the active flash
+        let strobeColor = 'W';         // Flash color from the R/G/B/W palette
+        let lastStrobeTime = -1000;
+        const STROBE_MIN_INTERVAL = 350;
+
         // PRNG state (seeded random)
         let prng = null;               // The random number generator
         let currentSeed = 12345;       // Current seed value
@@ -612,6 +631,7 @@
         const settings = {
             sensitivity: 1.0,          // Multiplier for audio reactivity
             chaos: 0.5,                // How chaotic the movement is
+            strobe: 0.5,               // Full-screen flash intensity (0 = off)
             smoothing: 0.8,            // AnalyserNode smoothing
             color: 'B',                // Current color (R/G/B/W)
             blendMode: 'auto',         // Blend mode override
@@ -862,6 +882,9 @@
         function stopAudio() {
             isRunning = false;
             silentStrikes = 0;
+            strobeFlash = 0;
+            strobeLines = [];
+            lastStrobeTime = -1000;
             clearNoSignalWarning();
 
             // Reset monitor to silent (file playback may have raised it to 1).
@@ -1119,7 +1142,10 @@
            - layer order← bass/treble ratio
            - dash pattern← zero-crossing rate (noisy sound = dashed outlines)
            - bars       ← count from mid energy, heights from LIVE spectrum
-           - lines      ← count from treble energy
+           - lines      ← full-canvas horizontal/vertical grid; counts from
+                           treble/mid energy
+           - strobe     ← onset + RMS/bass/flux trigger full-screen flashes
+                           and full-canvas line bursts (maximum 3 per second)
            - shape type ← noisy/bright sound favors angular shapes
                            (X, +, bars, lines); tonal sound favors circle/square
            - spawn rate ← RMS + bass + flux + chaos + onset bursts
@@ -1308,6 +1334,42 @@
             }
         }
 
+        // Trigger and decay full-screen strobe flashes. Onsets start a flash
+        // only when RMS/bass/flux win the seeded probability roll. The time
+        // gate is a hard safety cap: faster music cannot create faster flashes.
+        function updateStrobe(now, dt) {
+            strobeFlash = Math.max(0, strobeFlash - dt * 4.5);
+            if (strobeFlash === 0 && strobeLines.length > 0) {
+                strobeLines = [];
+            }
+
+            if (settings.strobe <= 0 || !features.onset) return;
+            if (now - lastStrobeTime < STROBE_MIN_INTERVAL) return;
+
+            const energy = Math.min(1,
+                features.rms * settings.sensitivity * 6 +
+                features.bass * settings.sensitivity * 0.5 +
+                features.flux * settings.sensitivity * 4);
+            const chance = settings.strobe * (0.3 + energy * 0.7);
+            if (prng() > chance) return;
+
+            lastStrobeTime = now;
+            strobeFlash = 0.45 + settings.strobe * 0.55;
+            strobeColor = prng() < 0.22 ? 'W' : settings.color;
+            strobeLines = [
+                { vertical: false, position: prng() },
+                { vertical: true, position: prng() }
+            ];
+
+            // Higher intensity adds a second horizontal/vertical pair.
+            if (settings.strobe > 0.65) {
+                strobeLines.push(
+                    { vertical: false, position: prng() },
+                    { vertical: true, position: prng() }
+                );
+            }
+        }
+
         /* ============================================================
            SECTION 6: RENDERING
            ============================================================
@@ -1340,8 +1402,42 @@
                 drawShape(shape);
             }
 
+            // Full-screen flash and line burst sit above the shapes.
+            drawStrobeOverlay();
+
             // Remove dead shapes
             shapes = shapes.filter(s => s.life > 0);
+        }
+
+        function drawStrobeOverlay() {
+            if (strobeFlash <= 0 || settings.strobe <= 0) return;
+
+            const color = COLORS[strobeColor];
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+
+            // A low-alpha color wash flashes the whole canvas without
+            // completely hiding the shapes underneath.
+            ctx.fillStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${0.16 * strobeFlash * settings.strobe})`;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Every strobe line spans the full canvas width or height.
+            ctx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${0.8 * strobeFlash})`;
+            ctx.lineWidth = 1 + strobeFlash * 4;
+            ctx.beginPath();
+            for (const line of strobeLines) {
+                if (line.vertical) {
+                    const x = line.position * canvas.width;
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, canvas.height);
+                } else {
+                    const y = line.position * canvas.height;
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(canvas.width, y);
+                }
+            }
+            ctx.stroke();
+            ctx.restore();
         }
 
         // Draw a pulsing circle and hint text when audio is not running
@@ -1374,7 +1470,9 @@
 
         function drawShape(shape) {
             const color = COLORS[shape.color];
-            const alpha = shape.opacity * shape.life;
+            // Flashes briefly brighten existing shapes as well as the canvas.
+            const alpha = Math.min(1,
+                shape.opacity * shape.life + strobeFlash * settings.strobe * 0.35);
 
             // Set blend mode
             ctx.globalCompositeOperation = shape.blendMode;
@@ -1383,7 +1481,9 @@
             const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
             ctx.strokeStyle = colorStr;
             ctx.fillStyle = colorStr;
-            ctx.lineWidth = shape.lineWidth;
+            // Full-canvas lines get an extra thickness punch during a flash.
+            const strobeWidth = shape.type === 'lines' ? 1.5 : 0.35;
+            ctx.lineWidth = shape.lineWidth * (1 + strobeFlash * strobeWidth);
 
             // Save context state
             ctx.save();
@@ -1535,20 +1635,43 @@
         }
 
         function drawLines(shape) {
-            // Line COUNT ← treble energy (2 to 6 lines).
-            // Line LENGTHS ← the shape's fixed random levels, so each
-            // line differs but never flickers frame-to-frame.
-            const count = 2 + Math.floor(features.treble * settings.sensitivity * 4);
-            const spacing = shape.scale / (count + 1);
+            // Horizontal count follows treble; vertical count follows mids.
+            // Each shape draws a drifting grid, not short local segments.
+            const horizontalCount = 1 + Math.floor(features.treble * settings.sensitivity * 2);
+            const verticalCount = 1 + Math.floor(features.mid * settings.sensitivity * 2);
 
-            for (let i = 0; i < count; i++) {
-                const y = (i - (count - 1) / 2) * spacing;
-                const len = shape.scale * (0.25 + 0.75 * shape.barLevels[i % 8]);
-                ctx.beginPath();
-                ctx.moveTo(-len / 2, y);
-                ctx.lineTo(len / 2, y);
-                ctx.stroke();
+            // drawShape has translated the canvas to (shape.x, shape.y).
+            // These local coordinates therefore reach the actual canvas edges.
+            const left = -shape.x;
+            const right = canvas.width - shape.x;
+            const top = -shape.y;
+            const bottom = canvas.height - shape.y;
+
+            const spacingY = canvas.height / horizontalCount;
+            const spacingX = canvas.width / verticalCount;
+            const offsetY = ((shape.y % spacingY) + spacingY) % spacingY;
+            const offsetX = ((shape.x % spacingX) + spacingX) % spacingX;
+
+            ctx.beginPath();
+
+            // Full-width horizontal lines. Modulo positioning keeps the grid
+            // distributed over the canvas as the shape moves.
+            for (let i = 0; i < horizontalCount; i++) {
+                const screenY = (offsetY + i * spacingY) % canvas.height;
+                const y = screenY - shape.y;
+                ctx.moveTo(left, y);
+                ctx.lineTo(right, y);
             }
+
+            // Full-height vertical lines.
+            for (let i = 0; i < verticalCount; i++) {
+                const screenX = (offsetX + i * spacingX) % canvas.width;
+                const x = screenX - shape.x;
+                ctx.moveTo(x, top);
+                ctx.lineTo(x, bottom);
+            }
+
+            ctx.stroke();
         }
 
         /* ============================================================
@@ -1587,6 +1710,19 @@
             });
             setupSlider('chaos', 'chaos-value', (v) => {
                 settings.chaos = v;
+            });
+            // Respect the operating system's reduced-motion preference by
+            // defaulting full-screen strobe effects to off.
+            if (window.matchMedia &&
+                window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.getElementById('strobe').value = '0';
+            }
+            setupSlider('strobe', 'strobe-value', (v) => {
+                settings.strobe = v;
+                if (v === 0) {
+                    strobeFlash = 0;
+                    strobeLines = [];
+                }
             });
             setupSlider('smoothing', 'smoothing-value', (v) => {
                 settings.smoothing = v;
@@ -1820,6 +1956,9 @@
                 if (success) {
                     isRunning = true;
                     silentStrikes = 0;
+                    strobeFlash = 0;
+                    strobeLines = [];
+                    lastStrobeTime = -1000;
                     updateUIState();
                     // Debug info: check the browser console (F12) if the
                     // visualization doesn't appear. You should see
@@ -1843,10 +1982,11 @@
            requestAnimationFrame calls this function ~60 times per second.
            Each frame:
            1. Analyze the audio
-           2. Spawn new shapes
-           3. Update existing shapes
-           4. Render everything
-           5. Update the readout display
+           2. Trigger/decay strobe flashes
+           3. Spawn new shapes
+           4. Update existing shapes
+           5. Render everything
+           6. Update the readout display
             ============================================================ */
 
         let lastFrameTime = performance.now();
@@ -1862,10 +2002,13 @@
                 // Step 1: Analyze audio
                 analyzeAudio();
 
-                // Step 2: Spawn new shapes based on audio
+                // Step 2: Trigger/decay full-screen strobe flashes
+                updateStrobe(now, dt);
+
+                // Step 3: Spawn new shapes based on audio
                 spawnShapes(dt);
 
-                // Step 3: Update all shapes
+                // Step 4: Update all shapes
                 for (const shape of shapes) {
                     updateShape(shape, dt);
                 }
@@ -1891,10 +2034,10 @@
                 }
             }
             
-            // Step 4: Render (always, even when audio is stopped)
+            // Step 5: Render (always, even when audio is stopped)
             render();
-            
-            // Step 5: Update readout
+
+            // Step 6: Update readout
             updateReadout();
             
             // Request next frame
