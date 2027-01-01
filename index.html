@@ -571,6 +571,7 @@
         let mediaStream = null;        // The raw media stream
         let audioElement = null;       // For file playback
         let audioSource = null;        // Connects audio to analyser
+        let monitorGain = null;        // Zero-gain node: keeps graph alive, silent output
         let isRunning = false;         // Is audio currently running?
 
         // Audio analysis data arrays
@@ -706,12 +707,21 @@
                 timeData = new Uint8Array(bufferLength);
                 prevSpectrum = new Float32Array(bufferLength);
                 
-                // NOTE: we do NOT connect the analyser to the speakers here.
-                // Routing mic input to speakers causes loud feedback screeching,
-                // and routing tab audio causes an echo (the tab already plays
-                // its own sound). Only FILE playback connects to the speakers
-                // (see startFile), because the <audio> element's sound is
-                // re-routed into Web Audio and would otherwise be silent.
+                // SIGNAL CHAIN: source → analyser → monitorGain → speakers
+                //
+                // The monitorGain node is set to gain 0 (silent) by default.
+                // This matters because Chrome uses a "pull" audio model: an
+                // analyser with NO path to the speakers may not be processed
+                // at all, and then it reports pure silence (all zeros) even
+                // though the mic is working. Routing through a zero-gain node
+                // keeps the graph alive WITHOUT making any sound, so there is
+                // no microphone feedback screech and no tab-audio echo.
+                // File playback temporarily raises the gain to 1 so you can
+                // hear the file (see startFile).
+                monitorGain = audioContext.createGain();
+                monitorGain.gain.value = 0;
+                analyser.connect(monitorGain);
+                monitorGain.connect(audioContext.destination);
             }
             
             // Resume the context (needed if it was suspended)
@@ -723,21 +733,37 @@
         // Start microphone/audio device input
         async function startMicrophone(deviceId) {
             try {
-                // Build constraints for getUserMedia
+                // Build constraints for getUserMedia.
+                // 'ideal' (not 'exact') means: if the saved device was
+                // unplugged, fall back to the default mic instead of failing.
+                // We also disable audio "enhancements" (echo cancellation,
+                // noise suppression, auto gain) because they can filter out
+                // quiet or musical input, and we want the RAW signal.
                 const constraints = {
-                    audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+                    audio: {
+                        deviceId: deviceId ? { ideal: deviceId } : undefined,
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: false
+                    },
                     video: false
                 };
-                
+
                 // Request microphone access
                 mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-                
+
                 // Create a source node from the microphone stream
                 microphone = audioContext.createMediaStreamSource(mediaStream);
-                
-                // Connect microphone → analyser
+
+                // Connect microphone → analyser (→ silent monitor → speakers)
                 microphone.connect(analyser);
-                
+                if (monitorGain) monitorGain.gain.value = 0;
+
+                // Log which device we actually got, for troubleshooting
+                const track = mediaStream.getAudioTracks()[0];
+                console.log('[SOUNDVIZ] Mic active. Device:', track.label,
+                    '| settings:', JSON.stringify(track.getSettings()));
+
                 return true;
             } catch (err) {
                 console.error('Microphone error:', err);
@@ -766,12 +792,11 @@
                 // Create MediaElementSource (connects audio element to Web Audio)
                 audioSource = audioContext.createMediaElementSource(audioElement);
                 
-                // Connect: audio element → analyser → speakers
-                // (file playback needs the speaker connection to be audible,
-                // because createMediaElementSource re-routes the <audio>
-                // element's output into Web Audio)
+                // Connect: audio element → analyser (→ monitorGain → speakers)
                 audioSource.connect(analyser);
-                analyser.connect(audioContext.destination);
+                // Raise monitor gain so the file is audible. (Mic and tab
+                // sources keep it at 0 to avoid feedback/echo.)
+                if (monitorGain) monitorGain.gain.value = 1;
                 
                 // Play the audio
                 await audioElement.play();
@@ -812,8 +837,9 @@
                 // Create source from the display stream
                 microphone = audioContext.createMediaStreamSource(mediaStream);
                 
-                // Connect: tab audio → analyser
+                // Connect: tab audio → analyser (→ silent monitor → speakers)
                 microphone.connect(analyser);
+                if (monitorGain) monitorGain.gain.value = 0;
                 
                 // Handle stream ending (user clicks "Stop sharing")
                 mediaStream.getVideoTracks()[0].addEventListener('ended', () => {
@@ -835,11 +861,13 @@
         // Stop all audio
         function stopAudio() {
             isRunning = false;
+            silentStrikes = 0;
+            clearNoSignalWarning();
 
-            // Disconnect analyser from speakers (added during file playback)
-            if (analyser) {
-                try { analyser.disconnect(); } catch (e) { /* already disconnected */ }
-            }
+            // Reset monitor to silent (file playback may have raised it to 1).
+            // We do NOT disconnect the analyser: the zero-gain monitor chain
+            // must stay intact so Chrome keeps pulling audio through it.
+            if (monitorGain) monitorGain.gain.value = 0;
             
             // Stop microphone/stream
             if (mediaStream) {
@@ -1617,14 +1645,60 @@
 
         // Update readout display
         function updateReadout() {
-            document.getElementById('readout-rms').textContent = features.rms.toFixed(3);
-            document.getElementById('readout-bpm').textContent = 
+            // 4 decimals: quiet signals (0.0050) stay visible instead of
+            // rounding to 0.000, which helps troubleshooting mic issues.
+            document.getElementById('readout-rms').textContent = features.rms.toFixed(4);
+            document.getElementById('readout-bpm').textContent =
                 features.bpm > 0 ? Math.round(features.bpm) : '--';
-            document.getElementById('readout-centroid').textContent = 
+            document.getElementById('readout-centroid').textContent =
                 Math.round(features.centroid) + ' Hz';
             document.getElementById('readout-bass').textContent = features.bass.toFixed(2);
             document.getElementById('readout-mid').textContent = features.mid.toFixed(2);
             document.getElementById('readout-treble').textContent = features.treble.toFixed(2);
+        }
+
+        // Show a troubleshooting checklist when audio is running but the
+        // analyser hears pure silence for several seconds.
+        let noSignalWarningShown = false;
+
+        function showNoSignalWarning() {
+            noSignalWarningShown = true;
+            const source = document.getElementById('input-source').value;
+            const hint = document.getElementById('source-hint');
+            let checklist = '';
+            if (source === 'mic') {
+                checklist =
+                    'No signal from the microphone. Check that:\n' +
+                    '1. Your OS mic permission is ALLOWED for this browser\n' +
+                    '   (macOS: System Settings → Privacy → Microphone)\n' +
+                    '2. The correct input device is selected above\n' +
+                    '3. Your input volume is turned up (OS sound settings)\n' +
+                    '4. If using BlackHole, audio is actually routed into it\n' +
+                    'Then speak or play music and watch the RMS readout.';
+            } else if (source === 'tab') {
+                checklist =
+                    'No signal from the tab. Check that:\n' +
+                    '1. You shared a TAB (not your entire screen)\n' +
+                    '2. You ticked "Also share tab audio"\n' +
+                    '3. The shared tab is actually playing sound and not muted\n' +
+                    'Then watch the RMS readout while the tab plays.';
+            } else {
+                checklist =
+                    'No signal from the file. Check that the file is playing\n' +
+                    '(you should hear it) and try a different audio file.';
+            }
+            hint.textContent = checklist;
+            hint.style.color = '#ff9944';
+            hint.style.whiteSpace = 'pre-line';
+        }
+
+        function clearNoSignalWarning() {
+            if (!noSignalWarningShown) return;  // don't touch the UI needlessly
+            noSignalWarningShown = false;
+            const hint = document.getElementById('source-hint');
+            hint.style.color = '';
+            hint.style.whiteSpace = '';
+            updateSourceUI();  // restore the normal hint text
         }
 
         // Main start audio function
@@ -1653,6 +1727,7 @@
                 
                 if (success) {
                     isRunning = true;
+                    silentStrikes = 0;
                     updateUIState();
                     // Debug info: check the browser console (F12) if the
                     // visualization doesn't appear. You should see
@@ -1684,6 +1759,7 @@
 
         let lastFrameTime = performance.now();
         let lastDebugLog = 0;
+        let silentStrikes = 0;   // Consecutive 2s checks with near-zero RMS
 
         function mainLoop() {
             const now = performance.now();
@@ -1702,14 +1778,24 @@
                     updateShape(shape, dt);
                 }
 
-                // Throttled debug log (every 2s): if RMS stays at 0.000 while
-                // sound is playing, the audio source isn't reaching the analyser.
+                // Throttled debug log + silence detection (every 2s)
                 if (now - lastDebugLog > 2000) {
                     lastDebugLog = now;
                     console.log('[SOUNDVIZ] RMS:', features.rms.toFixed(4),
                         '| bass:', features.bass.toFixed(3),
                         '| shapes:', shapes.length,
                         '| ctx:', audioContext.state);
+
+                    // If the signal is essentially digital silence for ~4
+                    // seconds while running, show a troubleshooting checklist
+                    // in the UI instead of leaving the user staring at zeros.
+                    if (features.rms < 0.001) {
+                        silentStrikes++;
+                        if (silentStrikes === 2) showNoSignalWarning();
+                    } else {
+                        silentStrikes = 0;
+                        clearNoSignalWarning();
+                    }
                 }
             }
             
