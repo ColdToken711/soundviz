@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -358,6 +359,199 @@
             white-space: nowrap;
         }
 
+        /* Beat-random, custom-size, text, layout, and projector controls */
+        .beat-random {
+            margin-top: 6px;
+            padding: 4px 6px;
+            font-size: 10px;
+        }
+
+        .beat-random.active {
+            background: #1a3a5a;
+            border-color: #4a9eff;
+            color: #fff;
+        }
+
+        .custom-size-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+        }
+
+        .custom-size-row input {
+            min-width: 0;
+        }
+
+        .text-controls input,
+        .text-controls select {
+            margin-bottom: 6px;
+        }
+
+        .layout-buttons,
+        .preset-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }
+
+        .layout-buttons button.active,
+        .preset-grid button.active {
+            background: #1a3a5a;
+            border-color: #4a9eff;
+        }
+
+        .preset-grid button.saved {
+            border-color: #44ff44;
+        }
+
+        #canvas-container:fullscreen,
+        #mixer-layout:fullscreen {
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+        }
+
+                /* Mixer layout */
+        #mixer-layout {
+            display: none;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            padding: 12px;
+            min-height: 100vh;
+            height: 100vh;
+            overflow-y: auto;
+            align-content: start;
+            background: #0a0a0a;
+        }
+
+        #mixer-layout.active {
+            display: grid;
+        }
+
+        .mixer-panel {
+            min-width: 0;
+            padding: 10px;
+            background: #141414;
+            border: 1px solid #2a2a2a;
+            border-radius: 6px;
+        }
+
+        .mixer-panel h2 {
+            margin-bottom: 8px;
+            font-size: 14px;
+        }
+
+        .mixer-canvas {
+            display: block;
+            width: 100%;
+            height: auto;
+            margin-bottom: 10px;
+            background: #000;
+            border: 1px solid #2a2a2a;
+        }
+
+        #mixer-output-panel {
+            grid-column: 1 / -1;
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 300px;
+            gap: 12px;
+        }
+
+        .mixer-master .slider-group {
+            margin-top: 10px;
+        }
+
+        .mixer-color-row,
+        .mixer-shape-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            margin-top: 6px;
+        }
+
+        .mixer-color-row button,
+        .mixer-shape-row button {
+            width: auto;
+            flex: 1;
+            margin: 0;
+            padding: 5px;
+            font-size: 10px;
+        }
+
+        .mixer-color-btn.active,
+        .mixer-shape-btn.active,
+        .mixer-output-btn.active {
+            border-color: #fff;
+            background: #1a3a5a;
+        }
+
+        /* A separate, clean output window for a projector or LED wall. */
+        #projector-layout {
+            display: none;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: #000;
+            position: relative;
+        }
+
+        body.projector-mode #app,
+        body.projector-mode #mixer-layout {
+            display: none !important;
+        }
+
+        body.projector-mode #projector-layout {
+            display: block;
+        }
+
+        #projector-canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+        }
+
+        #projector-controls {
+            position: absolute;
+            right: 12px;
+            bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px;
+            border-radius: 4px;
+            background: rgba(10, 10, 10, 0.75);
+            color: #aaa;
+            font-size: 11px;
+            opacity: 0.35;
+            transition: opacity 0.2s;
+        }
+
+        #projector-controls:hover,
+        #projector-controls:focus-within {
+            opacity: 1;
+        }
+
+        #projector-controls button {
+            width: auto;
+            margin: 0;
+        }
+
+        #projector-layout:fullscreen #projector-controls {
+            opacity: 0.12;
+        }
+
+        #projector-layout:fullscreen #projector-controls:hover {
+            opacity: 1;
+        }
+
+        @media (max-width: 900px) {
+            #mixer-layout,
+            #mixer-output-panel {
+                grid-template-columns: 1fr;
+            }
+        }
+
         /* Scrollbar styling for webkit browsers */
         #controls::-webkit-scrollbar {
             width: 6px;
@@ -398,6 +592,27 @@
                 </div>
             </div>
 
+            <!-- Layout Selection -->
+            <div class="section">
+                <div class="section-title">Layout switch</div>
+                <div class="preset-grid">
+                    <button class="preset-btn" data-preset="1">1</button>
+                    <button class="preset-btn" data-preset="2">2</button>
+                    <button class="preset-btn" data-preset="3">3</button>
+                    <button class="preset-btn" data-preset="4">4</button>
+                    <button class="preset-btn" data-preset="5">5</button>
+                    <button class="preset-btn" data-preset="6">6</button>
+                    <button class="preset-btn" data-preset="7">7</button>
+                    <button class="preset-btn" data-preset="8">8</button>
+                    <button class="preset-btn" data-preset="9">9</button>
+                </div>
+                <button id="btn-save-preset">Save current to preset <span id="selected-preset-label">1</span></button>
+                <div class="hint" id="preset-status">Press 1–9 to load. Shift+1–9 saves. R/G/B/W changes color.</div>
+                <button id="btn-layout-mixer">Open mixer</button>
+                <button id="btn-open-projector" class="projector-open">Open projector / LED wall window</button>
+                <div class="hint projection-status" id="projection-status">The projector shows the active output in a second window. Keep this control window open.</div>
+            </div>
+
             <!-- Audio Source Selection -->
             <div class="section">
                 <div class="section-title">Audio Source</div>
@@ -435,7 +650,8 @@
                         <span>Sensitivity</span>
                         <span class="slider-value" id="sensitivity-value">0.60</span>
                     </div>
-                    <input type="range" id="sensitivity" min="0.1" max="3" step="0.1" value="0.6">
+                    <input type="range" id="sensitivity" min="0.1" max="0.9" step="0.05" value="0.6">
+                    <button type="button" class="beat-random" data-slider="sensitivity" data-layout="switch">Beat random: off</button>
                 </div>
                 
                 <div class="slider-group">
@@ -444,6 +660,7 @@
                         <span class="slider-value" id="chaos-value">0.65</span>
                     </div>
                     <input type="range" id="chaos" min="0" max="1" step="0.05" value="0.65">
+                    <button type="button" class="beat-random" data-slider="chaos" data-layout="switch">Beat random: off</button>
                 </div>
                 
                 <div class="slider-group">
@@ -452,18 +669,7 @@
                         <span class="slider-value" id="smoothing-value">0.00</span>
                     </div>
                     <input type="range" id="smoothing" min="0" max="0.95" step="0.05" value="0">
-                </div>
-            </div>
-
-            <!-- Seed Control (for reproducible randomness) -->
-            <div class="section">
-                <div class="section-title">Random Seed</div>
-                <div class="seed-row">
-                    <input type="number" id="seed-input" value="12345" min="1" max="999999">
-                    <button id="btn-randomize">Random</button>
-                </div>
-                <div class="hint">
-                    Same seed = same pattern. Share seeds to share visuals!
+                    <button type="button" class="beat-random" data-slider="smoothing" data-layout="switch">Beat random: off</button>
                 </div>
             </div>
 
@@ -475,7 +681,16 @@
                     <option value="1920x1080" selected>1920 x 1080 (Full HD)</option>
                     <option value="3840x2160">3840 x 2160 (4K)</option>
                     <option value="1080x1080">1080 x 1080 (Square)</option>
+                    <option value="custom">Custom (pixels)</option>
                 </select>
+                <div id="custom-size" style="display: none;">
+                    <div class="custom-size-row">
+                        <input type="number" id="custom-width" min="16" max="7680" value="1920" aria-label="Custom width in pixels">
+                        <input type="number" id="custom-height" min="16" max="7680" value="1080" aria-label="Custom height in pixels">
+                    </div>
+                    <button id="btn-apply-custom-size">Apply custom size</button>
+                </div>
+                <button id="btn-fullscreen">Full screen</button>
             </div>
 
             <!-- Color Palette -->
@@ -503,6 +718,29 @@
                 <div class="hint">
                     Dots form a centered radial field; volume controls how far from the center they light up.
                     Other shapes use fixed random sizes from 1–200 and respawn every 0.8–2.4 seconds.
+                </div>
+            </div>
+
+            <!-- Text Overlay -->
+            <div class="section text-controls">
+                <div class="section-title">Text Overlay</div>
+                <input type="text" id="text-input" maxlength="100" placeholder="Enter text" aria-label="Text to display">
+                <select id="text-font" aria-label="Text font">
+                    <option value="Arial">Arial</option>
+                    <option value="Verdana">Verdana</option>
+                    <option value="Georgia">Georgia</option>
+                    <option value="Courier New">Courier New</option>
+                    <option value="Impact">Impact</option>
+                </select>
+                <select id="text-effect" aria-label="Text effect">
+                    <option value="static">1. Static</option>
+                    <option value="pulse">2. Pulse with sound</option>
+                    <option value="scroll">3. Scroll across</option>
+                    <option value="zoom">4. Zoom in</option>
+                </select>
+                <div class="button-row">
+                    <button id="btn-send-text" class="primary">Send</button>
+                    <button id="btn-clear-text">Clear</button>
                 </div>
             </div>
 
@@ -540,6 +778,101 @@
                     </div>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <div id="mixer-layout">
+        <section class="mixer-panel">
+            <h2>A</h2>
+            <canvas id="mixer-a" class="mixer-canvas" width="640" height="360"></canvas>
+            <div class="slider-group">
+                <div class="slider-label"><span>Sensitivity</span><span id="mixer-a-sensitivity-value">0.60</span></div>
+                <input type="range" id="mixer-a-sensitivity" min="0.1" max="0.9" step="0.05" value="0.6">
+                <button type="button" class="beat-random" data-slider="mixer-a-sensitivity" data-layout="mixer">Beat random: off</button>
+            </div>
+            <div class="slider-group">
+                <div class="slider-label"><span>Chaos</span><span id="mixer-a-chaos-value">0.65</span></div>
+                <input type="range" id="mixer-a-chaos" min="0" max="1" step="0.05" value="0.65">
+                <button type="button" class="beat-random" data-slider="mixer-a-chaos" data-layout="mixer">Beat random: off</button>
+            </div>
+            <div class="mixer-color-row">
+                <button class="mixer-color-btn" data-engine="A" data-color="R">R</button>
+                <button class="mixer-color-btn" data-engine="A" data-color="G">G</button>
+                <button class="mixer-color-btn active" data-engine="A" data-color="B">B</button>
+                <button class="mixer-color-btn" data-engine="A" data-color="W">W</button>
+            </div>
+            <div class="mixer-shape-row">
+                <button class="mixer-shape-btn active" data-engine="A" data-shape="circle">Circle</button>
+                <button class="mixer-shape-btn active" data-engine="A" data-shape="square">Square</button>
+                <button class="mixer-shape-btn active" data-engine="A" data-shape="x">X</button>
+                <button class="mixer-shape-btn active" data-engine="A" data-shape="plus">+</button>
+                <button class="mixer-shape-btn active" data-engine="A" data-shape="dots">Dots</button>
+                <button class="mixer-shape-btn active" data-engine="A" data-shape="lines">Lines</button>
+            </div>
+        </section>
+
+        <section class="mixer-panel">
+            <h2>B</h2>
+            <canvas id="mixer-b" class="mixer-canvas" width="640" height="360"></canvas>
+            <div class="slider-group">
+                <div class="slider-label"><span>Sensitivity</span><span id="mixer-b-sensitivity-value">0.90</span></div>
+                <input type="range" id="mixer-b-sensitivity" min="0.1" max="0.9" step="0.05" value="0.9">
+                <button type="button" class="beat-random" data-slider="mixer-b-sensitivity" data-layout="mixer">Beat random: off</button>
+            </div>
+            <div class="slider-group">
+                <div class="slider-label"><span>Chaos</span><span id="mixer-b-chaos-value">0.35</span></div>
+                <input type="range" id="mixer-b-chaos" min="0" max="1" step="0.05" value="0.35">
+                <button type="button" class="beat-random" data-slider="mixer-b-chaos" data-layout="mixer">Beat random: off</button>
+            </div>
+            <div class="mixer-color-row">
+                <button class="mixer-color-btn active" data-engine="B" data-color="R">R</button>
+                <button class="mixer-color-btn" data-engine="B" data-color="G">G</button>
+                <button class="mixer-color-btn" data-engine="B" data-color="B">B</button>
+                <button class="mixer-color-btn" data-engine="B" data-color="W">W</button>
+            </div>
+            <div class="mixer-shape-row">
+                <button class="mixer-shape-btn active" data-engine="B" data-shape="circle">Circle</button>
+                <button class="mixer-shape-btn active" data-engine="B" data-shape="square">Square</button>
+                <button class="mixer-shape-btn active" data-engine="B" data-shape="x">X</button>
+                <button class="mixer-shape-btn active" data-engine="B" data-shape="plus">+</button>
+                <button class="mixer-shape-btn active" data-engine="B" data-shape="dots">Dots</button>
+                <button class="mixer-shape-btn active" data-engine="B" data-shape="lines">Lines</button>
+            </div>
+        </section>
+
+        <section class="mixer-panel" id="mixer-output-panel">
+            <canvas id="mixer-output" class="mixer-canvas" width="1280" height="720"></canvas>
+            <div class="mixer-master">
+                <h2>Mix / Master / Output</h2>
+                <button id="btn-back-switch">Back to Layout switch</button>
+                <div class="layout-buttons">
+                    <button class="mixer-output-btn active" data-output="A">A</button>
+                    <button class="mixer-output-btn" data-output="B">B</button>
+                    <button class="mixer-output-btn" data-output="mix">Mix</button>
+                </div>
+                <div class="slider-group">
+                    <div class="slider-label"><span>Mix amount</span><span id="mixer-mix-value">0.50</span></div>
+                    <input type="range" id="mixer-mix" min="0" max="1" step="0.05" value="0.5">
+                    <button type="button" class="beat-random" data-slider="mixer-mix" data-layout="mixer">Beat random: off</button>
+                </div>
+                <div class="slider-group">
+                    <div class="slider-label"><span>Master smoothing</span><span id="mixer-smoothing-value">0.00</span></div>
+                    <input type="range" id="mixer-smoothing" min="0" max="0.95" step="0.05" value="0">
+                    <button type="button" class="beat-random" data-slider="mixer-smoothing" data-layout="mixer">Beat random: off</button>
+                </div>
+                <button id="mixer-btn-fullscreen">Full screen</button>
+                <button id="mixer-btn-projector" class="projector-open">Open projector / LED wall window</button>
+                <div class="hint projection-status" id="mixer-projection-status">Projector follows the A / B / Mix output. Keep this control window open.</div>
+                <div class="hint">The same audio feeds A and B simultaneously. Output can show A, B, or a live mix.</div>
+            </div>
+        </section>
+    </div>
+
+    <div id="projector-layout">
+        <canvas id="projector-canvas"></canvas>
+        <div id="projector-controls">
+            <span id="projector-status">Waiting for the SOUNDVIZ control window…</span>
+            <button id="projector-fullscreen" type="button">Full screen</button>
         </div>
     </div>
 
@@ -657,6 +990,30 @@
                 lines: true,
             },
         };
+
+        let currentLayout = 'switch';
+        const beatRandom = {};
+        let textMessage = null;
+        const PRESET_STORAGE_KEY = 'soundviz.presets.v1';
+        let presets = {};
+        let selectedPreset = 1;
+
+        // Projection is a second view of this same file, not a second audio
+        // engine. The control window sends canvas frames to ?present=1.
+        const PROJECTOR_MODE = /(?:\?|&)present=1(?:&|$)/.test(
+            window.location ? window.location.search : '');
+        const PROJECTION_CHANNEL_NAME = 'soundviz-projection';
+        const PROJECTION_FRAME_INTERVAL = 1000 / 24;
+        let projectionChannel = null;
+        let projectionWindow = null;
+        let projectionLastFrame = 0;
+        let projectionSending = false;
+        let projectionReady = false;
+        let projectionActive = false;
+        let projectorChannel = null;
+        let projectorCanvas = null;
+        let projectorCtx = null;
+        let projectorImage = null;
 
         // Color definitions (R, G, B, W only)
         const COLORS = {
@@ -1484,7 +1841,7 @@
            Each shape type has its own draw function.
             ============================================================ */
 
-        function render() {
+        function render(suppressText = false) {
             // Main canvas: always start with a black background.
             ctx = mainCtx;
             ctx.globalCompositeOperation = 'source-over';
@@ -1493,6 +1850,7 @@
 
             if (!isRunning && shapes.length === 0) {
                 drawIdleHint();
+                if (!suppressText) renderTextOverlay(performance.now());
                 return;
             }
 
@@ -1515,6 +1873,7 @@
             ctx = mainCtx;
             ctx.globalCompositeOperation = 'source-over';
             ctx.drawImage(shapeCanvas, 0, 0);
+            if (!suppressText) renderTextOverlay(performance.now());
 
             shapes = shapes.filter(s => s.life > 0);
         }
@@ -1852,7 +2211,849 @@
            Connect all the buttons, sliders, and dropdowns to the code.
             ============================================================ */
 
+        function setColor(color) {
+            settings.color = color;
+            document.querySelectorAll('.color-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.color === color);
+            });
+        }
+
+        function isTypingTarget(target) {
+            if (!target) return false;
+            const tag = target.tagName;
+            return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+        }
+
+        function handleGlobalKeydown(event) {
+            if (isTypingTarget(event.target)) return;
+            const codeMatch = /^Digit([1-9])$/.exec(event.code || '');
+            const number = /^[1-9]$/.test(event.key) ? Number(event.key)
+                : codeMatch ? Number(codeMatch[1]) : 0;
+            if (number) {
+                event.preventDefault();
+                if (event.shiftKey) savePreset(number);
+                else applyPreset(number);
+                return;
+            }
+            const key = event.key.toLowerCase();
+            if (key === 'r' || key === 'g' || key === 'b' || key === 'w') {
+                setColor(key.toUpperCase());
+            }
+        }
+
+        function toggleBeatRandom(button) {
+            const slider = button.dataset.slider;
+            beatRandom[slider] = !beatRandom[slider];
+            button.classList.toggle('active', beatRandom[slider]);
+            button.textContent = `Beat random: ${beatRandom[slider] ? 'on' : 'off'}`;
+        }
+
+        function applyBeatRandomization() {
+            if (!features.onset) return;
+            document.querySelectorAll('.beat-random.active').forEach(button => {
+                if (button.dataset.layout !== currentLayout) return;
+                const input = document.getElementById(button.dataset.slider);
+                if (!input) return;
+                const min = parseFloat(input.min);
+                const max = parseFloat(input.max);
+                const step = parseFloat(input.step) || 0.01;
+                const steps = Math.floor((max - min) / step);
+                const decimals = (String(step).split('.')[1] || '').length;
+                const value = min + randomInt(0, steps) * step;
+                input.value = value.toFixed(decimals);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        }
+
+        function updateOutputSizeUI() {
+            const custom = document.getElementById('output-size').value === 'custom';
+            document.getElementById('custom-size').style.display = custom ? 'block' : 'none';
+        }
+
+        function applyCustomSize() {
+            const widthInput = document.getElementById('custom-width');
+            const heightInput = document.getElementById('custom-height');
+            const width = Math.round(parseFloat(widthInput.value));
+            const height = Math.round(parseFloat(heightInput.value));
+            if (!Number.isFinite(width) || !Number.isFinite(height) ||
+                width < 16 || height < 16 || width > 7680 || height > 7680) {
+                alert('Enter width and height between 16 and 7680 pixels.');
+                return;
+            }
+            widthInput.value = width;
+            heightInput.value = height;
+            settings.outputWidth = width;
+            settings.outputHeight = height;
+            resizeCanvas();
+        }
+
+        async function toggleFullscreen() {
+            const target = currentLayout === 'mixer'
+                ? document.getElementById('mixer-layout')
+                : document.getElementById('canvas-container');
+            try {
+                if (document.fullscreenElement) {
+                    await document.exitFullscreen();
+                } else if (target && target.requestFullscreen) {
+                    await target.requestFullscreen();
+                } else {
+                    alert('Full screen is not supported by this browser.');
+                }
+            } catch (err) {
+                alert('Could not enter full screen: ' + err.message);
+            }
+        }
+
+        function sendText() {
+            const text = document.getElementById('text-input').value.trim();
+            if (!text) return;
+            const effect = document.getElementById('text-effect').value;
+            textMessage = {
+                text: text,
+                font: document.getElementById('text-font').value,
+                effect: effect,
+                start: performance.now(),
+                duration: effect === 'static' || effect === 'pulse' ? Infinity : 6000
+            };
+        }
+
+        function clearText() {
+            textMessage = null;
+        }
+
+        function renderTextOverlay(now, targetContext = ctx, targetCanvas = canvas, targetSettings = settings) {
+            if (!textMessage) return;
+            const elapsed = now - textMessage.start;
+            if (elapsed > textMessage.duration) {
+                textMessage = null;
+                return;
+            }
+
+            let size = Math.max(24, Math.min(targetCanvas.width / 8, targetCanvas.height / 4));
+            let x = targetCanvas.width / 2;
+            let y = targetCanvas.height / 2;
+            let alpha = 1;
+            if (textMessage.effect === 'pulse') {
+                size *= 1 + Math.min(1, features.rms * targetSettings.sensitivity * 4) * 0.5;
+                alpha = features.onset ? 1 : 0.5;
+            } else if (textMessage.effect === 'scroll') {
+                const progress = elapsed / textMessage.duration;
+                x = targetCanvas.width * (1.2 - progress * 1.4);
+            } else if (textMessage.effect === 'zoom') {
+                const progress = elapsed / textMessage.duration;
+                size *= 0.15 + progress * 1.5;
+                alpha = progress > 0.8 ? 0.5 : 1;
+            }
+
+            const color = COLORS[targetSettings.color];
+            targetContext.save();
+            targetContext.globalCompositeOperation = 'source-over';
+            targetContext.font = `${size}px "${textMessage.font}"`;
+            const measured = targetContext.measureText
+                ? targetContext.measureText(textMessage.text).width
+                : textMessage.text.length * size * 0.6;
+            const maxWidth = targetCanvas.width * 0.9;
+            if (measured > maxWidth) {
+                size *= maxWidth / measured;
+                targetContext.font = `${size}px "${textMessage.font}"`;
+            }
+            targetContext.fillStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
+            targetContext.textAlign = 'center';
+            targetContext.textBaseline = 'middle';
+            targetContext.shadowColor = '#000';
+            targetContext.shadowBlur = 8;
+            targetContext.fillText(textMessage.text, x, y);
+            targetContext.restore();
+        }
+
+        let mixerStates = null;
+        let switchEngineState = null;
+        let mixerOutputMode = 'A';
+        let mixerMixLevel = 0.5;
+        let mixerACanvas = null;
+        let mixerBCanvas = null;
+        let mixerOutputCanvas = null;
+        let mixerACtx = null;
+        let mixerBCtx = null;
+        let mixerOutputCtx = null;
+
+        function copyRealtimeSettings(source) {
+            return {
+                sensitivity: source.sensitivity,
+                chaos: source.chaos,
+                color: source.color,
+                enabledShapes: { ...source.enabledShapes }
+            };
+        }
+
+        function createEngineState(seed, sourceSettings) {
+            return {
+                settings: copyRealtimeSettings(sourceSettings),
+                shapes: [],
+                gridDots: [],
+                prng: mulberry32(seed),
+                currentSeed: seed,
+                radialVolume: 0,
+                spawnAccumulator: 0
+            };
+        }
+
+        function saveEngineState(state, includeMaster = false) {
+            if (!state) return;
+            state.settings = copyRealtimeSettings(settings);
+            if (includeMaster) {
+                state.settings.smoothing = settings.smoothing;
+                state.settings.outputWidth = settings.outputWidth;
+                state.settings.outputHeight = settings.outputHeight;
+            }
+            state.shapes = shapes;
+            state.gridDots = gridDots;
+            state.prng = prng;
+            state.currentSeed = currentSeed;
+            state.radialVolume = radialVolume;
+            state.spawnAccumulator = spawnAccumulator;
+        }
+
+        function activateEngineState(state, includeMaster = false) {
+            if (!state) return;
+            Object.assign(settings, copyRealtimeSettings(state.settings));
+            if (includeMaster) {
+                settings.smoothing = state.settings.smoothing;
+                settings.outputWidth = state.settings.outputWidth;
+                settings.outputHeight = state.settings.outputHeight;
+                if (analyser) analyser.smoothingTimeConstant = settings.smoothing;
+            }
+            shapes = state.shapes;
+            gridDots = state.gridDots;
+            prng = state.prng;
+            currentSeed = state.currentSeed;
+            radialVolume = state.radialVolume;
+            spawnAccumulator = state.spawnAccumulator;
+        }
+
+        function drawImageContain(context, source, target, clear = true) {
+            const width = target.width;
+            const height = target.height;
+            if (clear) {
+                context.globalCompositeOperation = 'source-over';
+                context.globalAlpha = 1;
+                context.fillStyle = '#000';
+                context.fillRect(0, 0, width, height);
+            }
+            const scale = Math.min(width / source.width, height / source.height);
+            const drawWidth = source.width * scale;
+            const drawHeight = source.height * scale;
+            context.drawImage(source, (width - drawWidth) / 2, (height - drawHeight) / 2,
+                drawWidth, drawHeight);
+        }
+
+        function resizeMixerCanvases() {
+            mixerACanvas = document.getElementById('mixer-a');
+            mixerBCanvas = document.getElementById('mixer-b');
+            mixerOutputCanvas = document.getElementById('mixer-output');
+            const width = settings.outputWidth;
+            const height = settings.outputHeight;
+            // A and B are full-resolution engine outputs, displayed as small
+            // previews by CSS. The master therefore never upscales a 640 px
+            // preview when the selected output is 1080p, 4K, or custom.
+            mixerACanvas.width = width;
+            mixerACanvas.height = height;
+            mixerBCanvas.width = width;
+            mixerBCanvas.height = height;
+            mixerOutputCanvas.width = width;
+            mixerOutputCanvas.height = height;
+            mixerACtx = mixerACanvas.getContext('2d');
+            mixerBCtx = mixerBCanvas.getContext('2d');
+            mixerOutputCtx = mixerOutputCanvas.getContext('2d');
+        }
+
+        function initializeMixer() {
+            resizeMixerCanvases();
+            if (mixerStates) {
+                for (const key of ['A', 'B']) {
+                    activateEngineState(mixerStates[key]);
+                    buildGrid();
+                    saveEngineState(mixerStates[key]);
+                }
+                activateEngineState(mixerStates.A);
+                syncMixerControls();
+                return;
+            }
+
+            mixerStates = {
+                A: createEngineState(12345, settings),
+                B: createEngineState(67890, settings)
+            };
+            mixerStates.B.settings.sensitivity = Math.min(0.9, settings.sensitivity + 0.2);
+            mixerStates.B.settings.chaos = 1 - settings.chaos;
+            mixerStates.B.settings.color = 'R';
+
+            for (const key of ['A', 'B']) {
+                activateEngineState(mixerStates[key]);
+                buildGrid();
+                saveEngineState(mixerStates[key]);
+            }
+            activateEngineState(mixerStates.A);
+            syncMixerControls();
+        }
+
+        function runMixerEngine(key, dt, now) {
+            const state = mixerStates[key];
+            activateEngineState(state);
+            if (isRunning && analyser) {
+                spawnShapes(dt);
+                for (const shape of shapes) updateShape(shape, dt);
+            } else {
+                for (const shape of shapes) ageShape(shape, dt, now, false);
+            }
+            updateGridDots(dt, now);
+            render(true);
+            saveEngineState(state);
+
+            const targetCanvas = key === 'A' ? mixerACanvas : mixerBCanvas;
+            const targetContext = key === 'A' ? mixerACtx : mixerBCtx;
+            drawImageContain(targetContext, canvas, targetCanvas, true);
+        }
+
+        function renderMixerOutput() {
+            const context = mixerOutputCtx;
+            const target = mixerOutputCanvas;
+            context.save();
+            context.globalAlpha = 1;
+            context.globalCompositeOperation = 'source-over';
+            context.fillStyle = '#000';
+            context.fillRect(0, 0, target.width, target.height);
+
+            if (mixerOutputMode === 'A' || mixerOutputMode === 'B') {
+                const source = mixerOutputMode === 'A' ? mixerACanvas : mixerBCanvas;
+                drawImageContain(context, source, target, false);
+            } else {
+                drawImageContain(context, mixerACanvas, target, false);
+                context.globalAlpha = mixerMixLevel;
+                context.globalCompositeOperation = 'lighter';
+                drawImageContain(context, mixerBCanvas, target, false);
+            }
+            context.restore();
+            const textSettings = mixerStates
+                ? (mixerOutputMode === 'B' ? mixerStates.B.settings : mixerStates.A.settings)
+                : settings;
+            // Draw text once on the master, after A/B compositing, so Mix
+            // does not contain two copies and the projector receives it too.
+            renderTextOverlay(performance.now(), context, target, textSettings);
+        }
+
+        function setSliderValue(id, value) {
+            const input = document.getElementById(id);
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+
+        function syncUIFromSettings() {
+            setSliderValue('sensitivity', settings.sensitivity);
+            setSliderValue('chaos', settings.chaos);
+            setSliderValue('smoothing', settings.smoothing);
+            setColor(settings.color);
+            document.querySelectorAll('.shape-btn').forEach(button => {
+                button.classList.toggle('active', !!settings.enabledShapes[button.dataset.shape]);
+            });
+
+            const sizeValue = `${settings.outputWidth}x${settings.outputHeight}`;
+            const select = document.getElementById('output-size');
+            const exists = Array.from(select.options).some(option => option.value === sizeValue);
+            select.value = exists ? sizeValue : 'custom';
+            document.getElementById('custom-width').value = settings.outputWidth;
+            document.getElementById('custom-height').value = settings.outputHeight;
+            updateOutputSizeUI();
+        }
+
+        function syncMixerControls() {
+            if (!mixerStates) return;
+            for (const key of ['A', 'B']) {
+                const prefix = `mixer-${key.toLowerCase()}`;
+                const state = mixerStates[key];
+                setSliderValue(`${prefix}-sensitivity`, state.settings.sensitivity);
+                setSliderValue(`${prefix}-chaos`, state.settings.chaos);
+                document.querySelectorAll(`.mixer-color-btn[data-engine="${key}"]`).forEach(button => {
+                    button.classList.toggle('active', button.dataset.color === state.settings.color);
+                });
+                document.querySelectorAll(`.mixer-shape-btn[data-engine="${key}"]`).forEach(button => {
+                    button.classList.toggle('active', !!state.settings.enabledShapes[button.dataset.shape]);
+                });
+            }
+            setSliderValue('mixer-mix', mixerMixLevel);
+            setSliderValue('mixer-smoothing', settings.smoothing);
+            document.querySelectorAll('.mixer-output-btn').forEach(button => {
+                button.classList.toggle('active', button.dataset.output === mixerOutputMode);
+            });
+        }
+
+        function setLayout(layout) {
+            if (layout === currentLayout) return;
+            const mixerElement = document.getElementById('mixer-layout');
+            if (layout === 'mixer') {
+                if (!switchEngineState) switchEngineState = {};
+                saveEngineState(switchEngineState, true);
+                currentLayout = 'mixer';
+                document.getElementById('app').style.display = 'none';
+                mixerElement.style.display = 'grid';
+                mixerElement.classList.add('active');
+                initializeMixer();
+            } else {
+                currentLayout = 'switch';
+                mixerElement.classList.remove('active');
+                mixerElement.style.display = 'none';
+                document.getElementById('app').style.display = 'grid';
+                activateEngineState(switchEngineState, true);
+                syncUIFromSettings();
+                resizeCanvas();
+            }
+        }
+
+        function setMixerColor(engine, color) {
+            if (!mixerStates) return;
+            mixerStates[engine].settings.color = color;
+            document.querySelectorAll(`.mixer-color-btn[data-engine="${engine}"]`).forEach(button => {
+                button.classList.toggle('active', button.dataset.color === color);
+            });
+        }
+
+        function setMixerOutputMode(mode) {
+            mixerOutputMode = mode;
+            document.querySelectorAll('.mixer-output-btn').forEach(button => {
+                button.classList.toggle('active', button.dataset.output === mode);
+            });
+        }
+
+        function setupMixerSlider(id, valueId, callback) {
+            const slider = document.getElementById(id);
+            const display = document.getElementById(valueId);
+            const update = () => {
+                const value = parseFloat(slider.value);
+                display.textContent = value.toFixed(2);
+                callback(value);
+            };
+            slider.addEventListener('input', update);
+            update();
+        }
+
+        function loadPresets() {
+            try {
+                const saved = localStorage.getItem(PRESET_STORAGE_KEY);
+                return saved ? JSON.parse(saved) : {};
+            } catch (err) {
+                console.warn('Could not load presets:', err);
+                return {};
+            }
+        }
+
+        function storePresets() {
+            try {
+                localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(presets));
+            } catch (err) {
+                alert('Could not save presets in this browser: ' + err.message);
+            }
+        }
+
+        function setPresetStatus(message) {
+            document.getElementById('preset-status').textContent = message;
+        }
+
+        function updatePresetUI() {
+            document.getElementById('selected-preset-label').textContent = selectedPreset;
+            document.querySelectorAll('.preset-btn').forEach(button => {
+                const number = Number(button.dataset.preset);
+                button.classList.toggle('active', number === selectedPreset);
+                button.classList.toggle('saved', !!presets[number]);
+                button.title = presets[number] ? `Load preset ${number}` : `Empty preset ${number}`;
+            });
+        }
+
+        function captureFullSettings() {
+            return {
+                ...copyRealtimeSettings(settings),
+                smoothing: settings.smoothing,
+                outputWidth: settings.outputWidth,
+                outputHeight: settings.outputHeight,
+                seed: currentSeed
+            };
+        }
+
+        function captureMixerEngineState(state) {
+            return {
+                ...copyRealtimeSettings(state.settings),
+                seed: state.currentSeed
+            };
+        }
+
+        function capturePreset() {
+            let switchSettings;
+            if (currentLayout === 'mixer' && switchEngineState && switchEngineState.settings) {
+                switchSettings = {
+                    ...copyRealtimeSettings(switchEngineState.settings),
+                    smoothing: switchEngineState.settings.smoothing,
+                    outputWidth: switchEngineState.settings.outputWidth,
+                    outputHeight: switchEngineState.settings.outputHeight,
+                    seed: switchEngineState.currentSeed
+                };
+            } else {
+                switchSettings = captureFullSettings();
+            }
+
+            return {
+                version: 1,
+                switch: switchSettings,
+                mixer: mixerStates ? {
+                    A: captureMixerEngineState(mixerStates.A),
+                    B: captureMixerEngineState(mixerStates.B),
+                    outputMode: mixerOutputMode,
+                    mixLevel: mixerMixLevel
+                } : null,
+                beatRandom: { ...beatRandom },
+                text: {
+                    font: document.getElementById('text-font').value,
+                    effect: document.getElementById('text-effect').value
+                }
+            };
+        }
+
+        function applyBeatRandomUI(saved) {
+            for (const key of Object.keys(beatRandom)) delete beatRandom[key];
+            Object.assign(beatRandom, saved || {});
+            document.querySelectorAll('.beat-random').forEach(button => {
+                const enabled = !!beatRandom[button.dataset.slider];
+                button.classList.toggle('active', enabled);
+                button.textContent = `Beat random: ${enabled ? 'on' : 'off'}`;
+            });
+        }
+
+        function savePreset(number = selectedPreset) {
+            selectedPreset = number;
+            presets[number] = capturePreset();
+            storePresets();
+            updatePresetUI();
+            setPresetStatus(`Saved current settings to preset ${number}.`);
+        }
+
+        function applyPreset(number) {
+            selectedPreset = number;
+            updatePresetUI();
+            const preset = presets[number];
+            if (!preset) {
+                setPresetStatus(`Preset ${number} is empty. Click Save current to preset ${number}.`);
+                return;
+            }
+
+            if (currentLayout === 'mixer') setLayout('switch');
+            const data = preset.switch || preset;
+            Object.assign(settings, copyRealtimeSettings(data));
+            settings.smoothing = data.smoothing ?? 0;
+            settings.outputWidth = data.outputWidth ?? 1920;
+            settings.outputHeight = data.outputHeight ?? 1080;
+            initPRNG(data.seed || 12345);
+            if (analyser) analyser.smoothingTimeConstant = settings.smoothing;
+            syncUIFromSettings();
+            resizeCanvas();
+
+            if (preset.mixer) {
+                mixerStates = {
+                    A: createEngineState(preset.mixer.A.seed || 12345, preset.mixer.A),
+                    B: createEngineState(preset.mixer.B.seed || 67890, preset.mixer.B)
+                };
+                mixerOutputMode = preset.mixer.outputMode || 'A';
+                mixerMixLevel = preset.mixer.mixLevel ?? 0.5;
+            }
+            applyBeatRandomUI(preset.beatRandom);
+            if (preset.text) {
+                document.getElementById('text-font').value = preset.text.font;
+                document.getElementById('text-effect').value = preset.text.effect;
+            }
+            setPresetStatus(`Loaded preset ${number}.`);
+        }
+
+        function setProjectionStatus(message) {
+            document.querySelectorAll('.projection-status').forEach(element => {
+                element.textContent = message;
+            });
+        }
+
+        function markProjectorReady() {
+            projectionReady = true;
+            projectionActive = true;
+            setProjectionStatus('Projector connected. It is receiving the active output; keep this control window open.');
+        }
+
+        function setupProjection() {
+            if (window.BroadcastChannel) {
+                try {
+                    projectionChannel = new window.BroadcastChannel(PROJECTION_CHANNEL_NAME);
+                    projectionChannel.onmessage = event => {
+                        if (event.data && event.data.type === 'soundviz-projector-ready') {
+                            markProjectorReady();
+                        } else if (event.data && event.data.type === 'soundviz-projector-closed') {
+                            projectionActive = false;
+                            projectionReady = false;
+                            setProjectionStatus('Projector closed. Click Open projector / LED wall window to reconnect.');
+                        }
+                    };
+                } catch (err) {
+                    console.warn('BroadcastChannel unavailable; using direct projector messages.', err);
+                    projectionChannel = null;
+                }
+            }
+
+            // Direct postMessage is a fallback for browsers without
+            // BroadcastChannel. The projector also uses this for its ready signal.
+            window.addEventListener('message', event => {
+                if (event.data && event.data.type === 'soundviz-projector-ready') {
+                    if (!projectionWindow || !event.source || event.source === projectionWindow) {
+                        markProjectorReady();
+                    }
+                } else if (event.data && event.data.type === 'soundviz-projector-closed') {
+                    projectionActive = false;
+                    projectionReady = false;
+                    setProjectionStatus('Projector closed. Click Open projector / LED wall window to reconnect.');
+                }
+            });
+
+            window.addEventListener('beforeunload', () => {
+                projectionActive = false;
+                const message = { type: 'soundviz-source-closed' };
+                if (projectionChannel) {
+                    try {
+                        projectionChannel.postMessage(message);
+                        projectionChannel.close();
+                    } catch (err) {
+                        console.warn('Could not send projector shutdown over channel:', err);
+                    }
+                }
+                if (projectionWindow && !projectionWindow.closed) {
+                    try {
+                        projectionWindow.postMessage(message, '*');
+                    } catch (err) {
+                        console.warn('Could not send direct projector shutdown:', err);
+                    }
+                }
+            });
+        }
+
+        function openProjector() {
+            if (projectionWindow && !projectionWindow.closed) {
+                projectionActive = true;
+                projectionWindow.focus();
+                return;
+            }
+
+            try {
+                const url = new URL(window.location.href);
+                url.searchParams.set('present', '1');
+                // Keep the opener reference for the direct-postMessage fallback.
+                // This is the same-origin SOUNDVIZ page, not external content.
+                projectionWindow = window.open(url.toString(), '_blank');
+            } catch (err) {
+                projectionActive = false;
+                alert('Could not open the projector window: ' + err.message);
+                return;
+            }
+
+            if (!projectionWindow) {
+                projectionActive = false;
+                alert('The browser blocked the projector pop-up. Allow pop-ups for SOUNDVIZ and click the projector button again.');
+                setProjectionStatus('Projector blocked. Allow pop-ups, then try again.');
+                return;
+            }
+            projectionReady = false;
+            projectionActive = true;
+            setProjectionStatus('Projector window opened. Waiting for it to connect…');
+        }
+
+        function sendProjectionFrame(now) {
+            if (!projectionActive) return;
+            if (!projectionWindow && !projectionChannel) return;
+            if (projectionWindow && projectionWindow.closed) {
+                projectionWindow = null;
+                projectionReady = false;
+                projectionActive = false;
+                setProjectionStatus('Projector closed. Click Open projector / LED wall window to reconnect.');
+                return;
+            }
+
+            // ImageBitmap is efficient at 24 fps. The data-URL fallback is
+            // deliberately slower because PNG encoding is expensive.
+            const interval = window.createImageBitmap ? PROJECTION_FRAME_INTERVAL : 250;
+            if (projectionSending || now - projectionLastFrame < interval) return;
+            const source = currentLayout === 'mixer' ? mixerOutputCanvas : canvas;
+            if (!source || !source.width || !source.height) return;
+
+            projectionSending = true;
+            projectionLastFrame = now;
+            const deliver = payload => {
+                const direct = projectionWindow && !projectionWindow.closed;
+                if (!direct && !projectionChannel) {
+                    if (payload.frame && payload.frame.close) payload.frame.close();
+                    return;
+                }
+                const sendDirect = () => {
+                    if (payload.frame) projectionWindow.postMessage(payload, '*', [payload.frame]);
+                    else projectionWindow.postMessage(payload, '*');
+                };
+                const sendChannel = () => {
+                    if (payload.frame) projectionChannel.postMessage(payload, [payload.frame]);
+                    else projectionChannel.postMessage(payload);
+                };
+                try {
+                    // Direct delivery also works for local file:// pages;
+                    // BroadcastChannel is the fallback for a detached window.
+                    if (direct) sendDirect();
+                    else sendChannel();
+                } catch (err) {
+                    if (direct && projectionChannel) sendChannel();
+                    else {
+                        if (payload.frame && payload.frame.close) payload.frame.close();
+                        throw err;
+                    }
+                }
+            };
+
+            if (window.createImageBitmap) {
+                window.createImageBitmap(source).then(bitmap => {
+                    deliver({ type: 'soundviz-frame', frame: bitmap });
+                }).catch(err => {
+                    console.warn('Projection frame error:', err);
+                    setProjectionStatus('Projector frame could not be sent. Try Chrome or Edge on HTTPS.');
+                }).finally(() => {
+                    projectionSending = false;
+                });
+            } else {
+                try {
+                    deliver({ type: 'soundviz-frame-data', data: source.toDataURL('image/png') });
+                } catch (err) {
+                    console.warn('Projection fallback error:', err);
+                    setProjectionStatus('This browser cannot send canvas frames. Use Chrome or Edge on HTTPS.');
+                }
+                projectionSending = false;
+            }
+        }
+
+        function resizeProjector() {
+            if (!projectorCanvas) return;
+            projectorCanvas.width = Math.max(1, window.innerWidth || 1280);
+            projectorCanvas.height = Math.max(1, window.innerHeight || 720);
+            projectorCtx = projectorCanvas.getContext('2d');
+            projectorCtx.globalCompositeOperation = 'source-over';
+            projectorCtx.globalAlpha = 1;
+            projectorCtx.fillStyle = '#000';
+            projectorCtx.fillRect(0, 0, projectorCanvas.width, projectorCanvas.height);
+        }
+
+        function clearProjector(message) {
+            if (!projectorCtx || !projectorCanvas) return;
+            projectorCtx.globalCompositeOperation = 'source-over';
+            projectorCtx.globalAlpha = 1;
+            projectorCtx.fillStyle = '#000';
+            projectorCtx.fillRect(0, 0, projectorCanvas.width, projectorCanvas.height);
+            document.getElementById('projector-status').textContent = message;
+        }
+
+        function handleProjectorMessage(data) {
+            if (!data || !projectorCtx) return;
+            if (data.type === 'soundviz-source-closed') {
+                clearProjector('Control window closed. Reopen SOUNDVIZ and its projector.');
+                return;
+            }
+            if (data.type === 'soundviz-frame' && data.frame) {
+                const frame = data.frame;
+                const width = frame.width;
+                const height = frame.height;
+                drawImageContain(projectorCtx, frame, projectorCanvas, true);
+                if (frame.close) frame.close();
+                document.getElementById('projector-status').textContent = `Live • ${width}×${height}`;
+                return;
+            }
+            if (data.type === 'soundviz-frame-data' && data.data) {
+                // Fallback for older browsers: decode one PNG at a time and
+                // ignore late decodes from an older frame.
+                if (projectorImage) projectorImage.onload = null;
+                const image = new Image();
+                projectorImage = image;
+                image.onload = () => {
+                    if (projectorImage !== image) return;
+                    drawImageContain(projectorCtx, image, projectorCanvas, true);
+                    document.getElementById('projector-status').textContent =
+                        `Live • ${image.naturalWidth}×${image.naturalHeight}`;
+                };
+                image.src = data.data;
+            }
+        }
+
+        async function toggleProjectorFullscreen() {
+            const target = document.getElementById('projector-layout');
+            try {
+                if (document.fullscreenElement) await document.exitFullscreen();
+                else if (target.requestFullscreen) await target.requestFullscreen();
+                else alert('Full screen is not supported by this browser.');
+            } catch (err) {
+                alert('Could not enter full screen: ' + err.message);
+            }
+        }
+
+        function initProjector() {
+            document.body.classList.add('projector-mode');
+            projectorCanvas = document.getElementById('projector-canvas');
+            projectorCtx = projectorCanvas.getContext('2d');
+            resizeProjector();
+            window.addEventListener('resize', resizeProjector);
+            document.addEventListener('fullscreenchange', resizeProjector);
+            window.addEventListener('message', event => handleProjectorMessage(event.data));
+            document.getElementById('projector-fullscreen').addEventListener('click', toggleProjectorFullscreen);
+            document.addEventListener('keydown', event => {
+                if (event.key.toLowerCase() === 'f') toggleProjectorFullscreen();
+            });
+
+            if (window.BroadcastChannel) {
+                try {
+                    projectorChannel = new window.BroadcastChannel(PROJECTION_CHANNEL_NAME);
+                    projectorChannel.onmessage = event => handleProjectorMessage(event.data);
+                    projectorChannel.postMessage({ type: 'soundviz-projector-ready' });
+                } catch (err) {
+                    console.warn('Projector channel unavailable; using direct messages.', err);
+                    projectorChannel = null;
+                }
+            }
+            if (window.opener) {
+                try {
+                    window.opener.postMessage({ type: 'soundviz-projector-ready' }, '*');
+                } catch (err) {
+                    console.warn('Could not announce projector to opener:', err);
+                }
+            }
+            window.addEventListener('beforeunload', () => {
+                const message = { type: 'soundviz-projector-closed' };
+                if (projectorChannel) {
+                    try {
+                        projectorChannel.postMessage(message);
+                        projectorChannel.close();
+                    } catch (err) {
+                        console.warn('Could not send projector close over channel:', err);
+                    }
+                }
+                if (window.opener) {
+                    try {
+                        window.opener.postMessage(message, '*');
+                    } catch (err) {
+                        console.warn('Could not send direct projector close:', err);
+                    }
+                }
+            });
+        }
+
         function initUI() {
+            presets = loadPresets();
+            document.querySelectorAll('.preset-btn').forEach(button => {
+                button.addEventListener('click', () => applyPreset(Number(button.dataset.preset)));
+            });
+            document.getElementById('btn-save-preset').addEventListener('click', () => savePreset(selectedPreset));
+            updatePresetUI();
+
             // === Start/Stop Buttons ===
             document.getElementById('btn-start').addEventListener('click', startAudio);
             document.getElementById('btn-stop').addEventListener('click', stopAudio);
@@ -1897,34 +3098,31 @@
                 }
             });
             
-            // === Seed Input ===
-            document.getElementById('seed-input').addEventListener('change', (e) => {
-                const seed = parseInt(e.target.value) || 12345;
-                initPRNG(seed);
+            // === Beat-random sliders and keyboard shortcuts ===
+            document.querySelectorAll('.beat-random').forEach(button => {
+                button.addEventListener('click', () => toggleBeatRandom(button));
             });
+            document.addEventListener('keydown', handleGlobalKeydown);
+
+            // === Text overlay ===
+            document.getElementById('btn-send-text').addEventListener('click', sendText);
+            document.getElementById('btn-clear-text').addEventListener('click', clearText);
             
-            document.getElementById('btn-randomize').addEventListener('click', () => {
-                const seed = Math.floor(Math.random() * 999999) + 1;
-                document.getElementById('seed-input').value = seed;
-                initPRNG(seed);
-            });
-            
-            // === Output Size ===
+            // === Output Size and Full screen ===
             document.getElementById('output-size').addEventListener('change', (e) => {
+                updateOutputSizeUI();
+                if (e.target.value === 'custom') return;
                 const [w, h] = e.target.value.split('x').map(Number);
                 settings.outputWidth = w;
                 settings.outputHeight = h;
                 resizeCanvas();
             });
+            document.getElementById('btn-apply-custom-size').addEventListener('click', applyCustomSize);
+            document.getElementById('btn-fullscreen').addEventListener('click', toggleFullscreen);
             
             // === Color Palette ===
             document.querySelectorAll('.color-btn').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    document.querySelectorAll('.color-btn').forEach(b => 
-                        b.classList.remove('active'));
-                    btn.classList.add('active');
-                    settings.color = btn.dataset.color;
-                });
+                btn.addEventListener('click', () => setColor(btn.dataset.color));
             });
             
             // === Shape Toggles ===
@@ -1936,6 +3134,48 @@
                 });
             });
             
+            // === Layout and Mixer ===
+            document.getElementById('btn-layout-mixer').addEventListener('click', () => setLayout('mixer'));
+            document.getElementById('btn-back-switch').addEventListener('click', () => setLayout('switch'));
+            document.querySelectorAll('.projector-open').forEach(button => {
+                button.addEventListener('click', openProjector);
+            });
+            document.getElementById('mixer-btn-fullscreen').addEventListener('click', toggleFullscreen);
+            document.querySelectorAll('.mixer-color-btn').forEach(button => {
+                button.addEventListener('click', () => setMixerColor(button.dataset.engine, button.dataset.color));
+            });
+            document.querySelectorAll('.mixer-shape-btn').forEach(button => {
+                button.addEventListener('click', () => {
+                    if (!mixerStates) return;
+                    button.classList.toggle('active');
+                    const engine = button.dataset.engine;
+                    mixerStates[engine].settings.enabledShapes[button.dataset.shape] =
+                        button.classList.contains('active');
+                });
+            });
+            document.querySelectorAll('.mixer-output-btn').forEach(button => {
+                button.addEventListener('click', () => setMixerOutputMode(button.dataset.output));
+            });
+            setupMixerSlider('mixer-a-sensitivity', 'mixer-a-sensitivity-value', value => {
+                if (mixerStates) mixerStates.A.settings.sensitivity = value;
+            });
+            setupMixerSlider('mixer-a-chaos', 'mixer-a-chaos-value', value => {
+                if (mixerStates) mixerStates.A.settings.chaos = value;
+            });
+            setupMixerSlider('mixer-b-sensitivity', 'mixer-b-sensitivity-value', value => {
+                if (mixerStates) mixerStates.B.settings.sensitivity = value;
+            });
+            setupMixerSlider('mixer-b-chaos', 'mixer-b-chaos-value', value => {
+                if (mixerStates) mixerStates.B.settings.chaos = value;
+            });
+            setupMixerSlider('mixer-mix', 'mixer-mix-value', value => {
+                mixerMixLevel = value;
+            });
+            setupMixerSlider('mixer-smoothing', 'mixer-smoothing-value', value => {
+                settings.smoothing = value;
+                if (analyser) analyser.smoothingTimeConstant = value;
+            });
+
             // === Check tab audio support ===
             checkTabAudioSupport();
             
@@ -2009,12 +3249,21 @@
             canvas.height = settings.outputHeight;
             shapeCanvas.width = settings.outputWidth;
             shapeCanvas.height = settings.outputHeight;
-            buildGrid();
+            if (currentLayout === 'mixer' && mixerStates) {
+                for (const key of ['A', 'B']) {
+                    activateEngineState(mixerStates[key]);
+                    buildGrid();
+                    saveEngineState(mixerStates[key]);
+                }
+                resizeMixerCanvases();
+            } else {
+                buildGrid();
+            }
             
             // Scale canvas display to fit container while maintaining aspect ratio
             const container = document.getElementById('canvas-container');
-            const containerWidth = container.clientWidth;
-            const containerHeight = container.clientHeight;
+            const containerWidth = container.clientWidth || settings.outputWidth;
+            const containerHeight = container.clientHeight || settings.outputHeight;
             
             const scale = Math.min(
                 containerWidth / settings.outputWidth,
@@ -2191,55 +3440,46 @@
             const now = performance.now();
             const dt = Math.min((now - lastFrameTime) / 1000, 0.1); // Cap at 100ms
             lastFrameTime = now;
+            const audioActive = isRunning && analyser;
 
-            if (isRunning && analyser) {
-                // Step 1: Analyze audio
+            if (audioActive) {
                 analyzeAudio();
+                applyBeatRandomization();
+            }
 
-                // Step 2: Spawn new shapes based on audio
-                spawnShapes(dt);
-
-                // Update each shape with its own sound response
-                for (const shape of shapes) {
-                    updateShape(shape, dt);
-                }
-
-                // Throttled debug log + silence detection (every 2s)
-                if (now - lastDebugLog > 2000) {
-                    lastDebugLog = now;
-                    console.log('[SOUNDVIZ] RMS:', features.rms.toFixed(4),
-                        '| bass:', features.bass.toFixed(3),
-                        '| shapes:', shapes.length,
-                        '| ctx:', audioContext.state);
-
-                    // If the signal is essentially digital silence for ~4
-                    // seconds while running, show a troubleshooting checklist
-                    // in the UI instead of leaving the user staring at zeros.
-                    if (features.rms < 0.001) {
-                        silentStrikes++;
-                        if (silentStrikes === 2) showNoSignalWarning();
-                    } else {
-                        silentStrikes = 0;
-                        clearNoSignalWarning();
-                    }
-                }
+            if (currentLayout === 'mixer' && mixerStates) {
+                runMixerEngine('A', dt, now);
+                runMixerEngine('B', dt, now);
+                renderMixerOutput();
             } else {
-                // No new audio response, but existing shapes still age out.
-                for (const shape of shapes) {
-                    ageShape(shape, dt, now, false);
+                if (audioActive) {
+                    spawnShapes(dt);
+                    for (const shape of shapes) updateShape(shape, dt);
+                } else {
+                    for (const shape of shapes) ageShape(shape, dt, now, false);
+                }
+                updateGridDots(dt, now);
+                render();
+            }
+
+            if (audioActive && now - lastDebugLog > 2000) {
+                lastDebugLog = now;
+                console.log('[SOUNDVIZ] RMS:', features.rms.toFixed(4),
+                    '| bass:', features.bass.toFixed(3),
+                    '| shapes:', shapes.length,
+                    '| ctx:', audioContext.state);
+
+                if (features.rms < 0.001) {
+                    silentStrikes++;
+                    if (silentStrikes === 2) showNoSignalWarning();
+                } else {
+                    silentStrikes = 0;
+                    clearNoSignalWarning();
                 }
             }
 
-            // Grid dots update in both running and stopped states.
-            updateGridDots(dt, now);
-
-            // Step 3: Render (always, even when audio is stopped)
-            render();
-
-            // Step 4: Update readout
             updateReadout();
-            
-            // Request next frame
+            sendProjectionFrame(now);
             requestAnimationFrame(mainLoop);
         }
 
@@ -2248,6 +3488,13 @@
            ============================================================ */
 
         function init() {
+            // The projector only receives frames; it never starts audio or UI.
+            if (PROJECTOR_MODE) {
+                initProjector();
+                return;
+            }
+
+            setupProjection();
             // Initialize the PRNG with default seed
             initPRNG(currentSeed);
             
@@ -2259,6 +3506,7 @@
             
             // Handle window resize
             window.addEventListener('resize', resizeCanvas);
+            document.addEventListener('fullscreenchange', resizeCanvas);
             
             // Start the main loop
             requestAnimationFrame(mainLoop);
