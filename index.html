@@ -302,6 +302,15 @@
             font-weight: bold;
         }
 
+        #readout-input {
+            max-width: 190px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            text-align: right;
+            font-size: 10px;
+        }
+
         /* Status indicator */
         .status {
             display: flex;
@@ -399,7 +408,7 @@
                 
                 <!-- Input source picker -->
                 <select id="input-source">
-                    <option value="mic">Microphone / Audio Device</option>
+                    <option value="mic">Microphone / System audio input</option>
                     <option value="file">Audio File</option>
                     <option value="tab" id="tab-option">Browser Tab Audio</option>
                 </select>
@@ -435,6 +444,17 @@
                         <span class="slider-value" id="chaos-value">0.5</span>
                     </div>
                     <input type="range" id="chaos" min="0" max="1" step="0.05" value="0.5">
+                </div>
+
+                <div class="slider-group">
+                    <div class="slider-label">
+                        <span>Strobe</span>
+                        <span class="slider-value" id="strobe-value">0.50</span>
+                    </div>
+                    <input type="range" id="strobe" min="0" max="1" step="0.05" value="0.5">
+                    <div class="hint">
+                        Full-screen flashes, capped at 3 per second. Set to 0 if you are sensitive to flashing lights.
+                    </div>
                 </div>
                 
                 <div class="slider-group">
@@ -510,6 +530,10 @@
                 <div class="section-title">Readout</div>
                 <div class="readout">
                     <div class="readout-row">
+                        <span class="readout-label">Input</span>
+                        <span class="readout-value" id="readout-input">--</span>
+                    </div>
+                    <div class="readout-row">
                         <span class="readout-label">RMS</span>
                         <span class="readout-value" id="readout-rms">0.000</span>
                     </div>
@@ -573,6 +597,8 @@
         let audioSource = null;        // Connects audio to analyser
         let monitorGain = null;        // Zero-gain node: keeps graph alive, silent output
         let isRunning = false;         // Is audio currently running?
+        let isStarting = false;        // Prevents double tab-picker/start requests
+        let activeInputLabel = '';     // Actual source opened by the browser
 
         // Audio analysis data arrays
         let frequencyData = null;      // Frequency spectrum data
@@ -604,6 +630,14 @@
         let shapes = [];               // Array of active shapes
         const MAX_SHAPES = 200;        // Maximum shapes on screen
 
+        // Strobe state. The interval limit keeps full-screen flashes at or
+        // below roughly 3 per second, even when beats arrive faster.
+        let strobeFlash = 0;           // Current flash strength, 0-1
+        let strobeLines = [];          // Full-canvas lines for the active flash
+        let strobeColor = 'W';         // Flash color from the R/G/B/W palette
+        let lastStrobeTime = -1000;
+        const STROBE_MIN_INTERVAL = 350;
+
         // PRNG state (seeded random)
         let prng = null;               // The random number generator
         let currentSeed = 12345;       // Current seed value
@@ -612,6 +646,7 @@
         const settings = {
             sensitivity: 1.0,          // Multiplier for audio reactivity
             chaos: 0.5,                // How chaotic the movement is
+            strobe: 0.5,               // Full-screen flash intensity (0 = off)
             smoothing: 0.8,            // AnalyserNode smoothing
             color: 'B',                // Current color (R/G/B/W)
             blendMode: 'auto',         // Blend mode override
@@ -733,15 +768,12 @@
         // Start microphone/audio device input
         async function startMicrophone(deviceId) {
             try {
-                // Build constraints for getUserMedia.
-                // 'ideal' (not 'exact') means: if the saved device was
-                // unplugged, fall back to the default mic instead of failing.
-                // We also disable audio "enhancements" (echo cancellation,
-                // noise suppression, auto gain) because they can filter out
-                // quiet or musical input, and we want the RAW signal.
+                // An explicit device uses 'exact', never 'ideal': selecting
+                // BlackHole must never silently fall back to the built-in mic.
+                // Audio enhancements are disabled so we capture the raw signal.
                 const constraints = {
                     audio: {
-                        deviceId: deviceId ? { ideal: deviceId } : undefined,
+                        deviceId: deviceId ? { exact: deviceId } : undefined,
                         echoCancellation: false,
                         noiseSuppression: false,
                         autoGainControl: false
@@ -749,25 +781,48 @@
                     video: false
                 };
 
-                // Request microphone access
                 mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
 
-                // Create a source node from the microphone stream
-                microphone = audioContext.createMediaStreamSource(mediaStream);
+                const track = mediaStream.getAudioTracks()[0];
+                if (!track) throw new Error('The selected input has no audio track.');
 
-                // Connect microphone → analyser (→ silent monitor → speakers)
+                // Verify the browser really opened the requested device when
+                // it exposes the device ID on the resulting track.
+                const trackSettings = track.getSettings ? track.getSettings() : {};
+                if (deviceId && trackSettings.deviceId &&
+                    trackSettings.deviceId !== deviceId) {
+                    throw new Error('Browser opened "' + track.label +
+                        '" instead of the selected input.');
+                }
+
+                microphone = audioContext.createMediaStreamSource(mediaStream);
                 microphone.connect(analyser);
                 if (monitorGain) monitorGain.gain.value = 0;
 
-                // Log which device we actually got, for troubleshooting
-                const track = mediaStream.getAudioTracks()[0];
-                console.log('[SOUNDVIZ] Mic active. Device:', track.label,
-                    '| settings:', JSON.stringify(track.getSettings()));
+                activeInputLabel = track.label ||
+                    (deviceId ? 'Selected audio input' : 'Default audio input');
+                console.log('[SOUNDVIZ] Input active. Device:', activeInputLabel,
+                    '| settings:', JSON.stringify(trackSettings));
+                updateReadout();
 
                 return true;
             } catch (err) {
-                console.error('Microphone error:', err);
-                alert('Could not access microphone. Please grant permission and try again.\n\nError: ' + err.message);
+                if (mediaStream) {
+                    mediaStream.getTracks().forEach(t => t.stop());
+                    mediaStream = null;
+                }
+                if (microphone) {
+                    microphone.disconnect();
+                    microphone = null;
+                }
+                activeInputLabel = '';
+                console.error('Audio input error:', err);
+
+                const message = deviceId
+                    ? 'The selected input could not be opened. Check that it is connected and selected; SOUNDVIZ will not fall back to another microphone.'
+                    : 'Could not access the audio input. Grant microphone permission and try again.';
+                alert(message + '\n\nError: ' + err.message);
+                updateReadout();
                 return false;
             }
         }
@@ -800,7 +855,9 @@
                 
                 // Play the audio
                 await audioElement.play();
-                
+                activeInputLabel = 'File: ' + file.name;
+                updateReadout();
+
                 return true;
             } catch (err) {
                 console.error('File playback error:', err);
@@ -811,10 +868,11 @@
 
         // Start browser tab audio capture
         async function startTabAudio() {
+            let streamPromise = null;
             try {
-                // getDisplayMedia can capture tab audio (Chrome only)
-                // We need video:true even though we only want audio
-                mediaStream = await navigator.mediaDevices.getDisplayMedia({
+                // Call getDisplayMedia BEFORE any other await so Chrome sees
+                // the original user gesture, including dropdown selection.
+                streamPromise = navigator.mediaDevices.getDisplayMedia({
                     video: true,
                     audio: {
                         echoCancellation: false,
@@ -822,8 +880,12 @@
                         autoGainControl: false
                     }
                 });
-                
-                // Check if audio track exists
+
+                // Initialize audio in parallel; Promise.all also handles a
+                // cancelled picker without an unhandled promise rejection.
+                const [, stream] = await Promise.all([initAudio(), streamPromise]);
+                mediaStream = stream;
+
                 const audioTracks = mediaStream.getAudioTracks();
                 if (audioTracks.length === 0) {
                     alert('No audio track found. Make sure to:\n' +
@@ -831,26 +893,43 @@
                         '2. Check the "Share tab audio" checkbox\n\n' +
                         'Tab audio only works in Chrome.');
                     mediaStream.getTracks().forEach(t => t.stop());
+                    mediaStream = null;
                     return false;
                 }
-                
-                // Create source from the display stream
+
                 microphone = audioContext.createMediaStreamSource(mediaStream);
-                
-                // Connect: tab audio → analyser (→ silent monitor → speakers)
                 microphone.connect(analyser);
                 if (monitorGain) monitorGain.gain.value = 0;
-                
-                // Handle stream ending (user clicks "Stop sharing")
-                mediaStream.getVideoTracks()[0].addEventListener('ended', () => {
-                    stopAudio();
-                });
-                
+                activeInputLabel = 'Browser tab audio';
+
+                const videoTrack = mediaStream.getVideoTracks()[0];
+                if (videoTrack) {
+                    videoTrack.addEventListener('ended', () => stopAudio());
+                }
+
+                console.log('[SOUNDVIZ] Input active. Device: Browser tab audio');
+                updateReadout();
                 return true;
             } catch (err) {
+                // If initialization failed while the picker later succeeded,
+                // stop that late-arriving stream too.
+                if (streamPromise) {
+                    streamPromise.then(stream => {
+                        stream.getTracks().forEach(t => t.stop());
+                    }).catch(() => {});
+                }
+                if (mediaStream) {
+                    mediaStream.getTracks().forEach(t => t.stop());
+                    mediaStream = null;
+                }
+                if (microphone) {
+                    microphone.disconnect();
+                    microphone = null;
+                }
+                activeInputLabel = '';
                 console.error('Tab capture error:', err);
                 if (err.name === 'NotAllowedError') {
-                    // User cancelled - don't show error
+                    // User cancelled, or Chrome blocked the request.
                     return false;
                 }
                 alert('Could not capture tab audio.\n\nMake sure you:\n1. Use Chrome\n2. Select a tab\n3. Check "Share tab audio"\n\nError: ' + err.message);
@@ -861,7 +940,11 @@
         // Stop all audio
         function stopAudio() {
             isRunning = false;
+            activeInputLabel = '';
             silentStrikes = 0;
+            strobeFlash = 0;
+            strobeLines = [];
+            lastStrobeTime = -1000;
             clearNoSignalWarning();
 
             // Reset monitor to silent (file playback may have raised it to 1).
@@ -896,6 +979,7 @@
             
             // Update UI
             updateUIState();
+            updateReadout();
         }
 
         // Enumerate available audio input devices
@@ -910,16 +994,22 @@
                 const devices = await navigator.mediaDevices.enumerateDevices();
                 const audioInputs = devices.filter(d => d.kind === 'audioinput');
                 
-                // Populate the device picker dropdown
+                // Populate the device picker dropdown without discarding the
+                // user's current BlackHole/microphone selection on a refresh.
                 const picker = document.getElementById('device-picker');
+                const previousDeviceId = picker.value;
                 picker.innerHTML = '<option value="">Default device</option>';
-                
+
                 audioInputs.forEach((device, index) => {
                     const option = document.createElement('option');
                     option.value = device.deviceId;
                     option.textContent = device.label || `Device ${index + 1}`;
                     picker.appendChild(option);
                 });
+
+                if (audioInputs.some(d => d.deviceId === previousDeviceId)) {
+                    picker.value = previousDeviceId;
+                }
                 
                 return audioInputs;
             } catch (err) {
@@ -1107,42 +1197,76 @@
            ============================================================
             
            Shapes are the visual elements that dance on screen.
-           Each shape has properties that are driven by audio features:
-           - scale ← bass energy / RMS
-           - position ← seeded random walk nudged by spectral flux
-           - opacity ← treble energy
-           - fill ← onset/beat pulse
-           - outline width ← mid-band energy
+           Each shape has a FIXED random size (chosen at birth, so shapes
+           vary in size but never pulse) and never rotates. Audio features
+           drive everything else:
+           - position   ← seeded random walk + spectral flux nudge
+                           + zero-crossing rate jitter (noisy = jittery)
+           - opacity    ← treble energy + RMS baseline
+           - fill       ← onset/beat toggles; heavy bass forces solid fill
+           - line width ← mid-band energy + spectral flux spikes
            - blend mode ← spectral centroid thresholds
-           - layer order ← bass/treble ratio
+           - layer order← bass/treble ratio
+           - dash pattern← zero-crossing rate (noisy sound = dashed outlines)
+           - bars       ← count from mid energy, heights from LIVE spectrum
+           - lines      ← full-canvas horizontal/vertical grid; counts from
+                           treble/mid energy
+           - strobe     ← onset + RMS/bass/flux trigger full-screen flashes
+                           and full-canvas line bursts (maximum 3 per second)
+           - shape type ← noisy/bright sound favors angular shapes
+                           (X, +, bars, lines); tonal sound favors circle/square
+           - spawn rate ← RMS + bass + flux + chaos + onset bursts
             ============================================================ */
 
+        // Pick a shape type, biased by the current sound character.
+        // Noisy (high zero-crossing rate) or bright (high centroid) sound
+        // favors ANGULAR shapes (X, +, bars, lines); tonal/dark sound favors
+        // SOFT shapes (circle, square). Only enabled types are considered.
+        function pickShapeType() {
+            const enabled = SHAPE_TYPES.filter(t => settings.enabledShapes[t]);
+            if (enabled.length === 0) return null;
+
+            const angular = enabled.filter(t =>
+                t === 'x' || t === 'plus' || t === 'bars' || t === 'lines');
+            const soft = enabled.filter(t => t === 'circle' || t === 'square');
+
+            // Bias 0..1: how much the current sound favors angular shapes
+            const bias = Math.min(1, features.zcr * 3 + features.centroid / 8000);
+            const useAngular = angular.length > 0 && prng() < bias;
+
+            const pool = useAngular ? angular : (soft.length > 0 ? soft : enabled);
+            return randomChoice(pool);
+        }
+
         function createShape() {
-            // Pick a random enabled shape type
-            const enabledTypes = SHAPE_TYPES.filter(t => settings.enabledShapes[t]);
-            if (enabledTypes.length === 0) return null;
-            
-            const type = randomChoice(enabledTypes);
-            
+            // Pick a random enabled shape type (audio-biased)
+            const type = pickShapeType();
+            if (!type) return null;
+
             // Random starting position
             const x = randomRange(0, settings.outputWidth);
             const y = randomRange(0, settings.outputHeight);
-            
+
             // Random walk velocity (will be nudged by audio)
             const vx = randomRange(-2, 2);
             const vy = randomRange(-2, 2);
-            
+
+            // Fixed random sizes for bars/lines variance, chosen once at
+            // birth from the seeded PRNG (reproducible, no per-frame flicker)
+            const barLevels = [];
+            for (let i = 0; i < 8; i++) barLevels.push(prng());
+
             return {
                 type: type,
                 x: x,
                 y: y,
                 vx: vx,
                 vy: vy,
-                scale: randomRange(10, 50),      // Size (0-200)
-                targetScale: 30,
+                // FIXED size: each shape gets a random size at birth and
+                // keeps it forever. Sizes vary across shapes (20-160px),
+                // but no animated scaling/pulsing.
+                scale: randomRange(20, 160),
                 opacity: randomRange(0.3, 1.0),  // Transparency (0-1)
-                rotation: randomRange(0, Math.PI * 2),
-                rotationSpeed: randomRange(-0.02, 0.02),
                 filled: prng() > 0.5,            // Filled or outline?
                 lineWidth: randomRange(1, 5),    // Outline thickness
                 color: settings.color,            // R/G/B/W
@@ -1151,66 +1275,73 @@
                 life: 1.0,                        // Lifespan (fades out)
                 maxLife: randomRange(3, 8),       // Seconds to live
                 age: 0,                           // Current age
+                // Where in the frequency spectrum this shape listens
+                // (bars sample live spectrum bins starting here)
+                spectrumOffset: randomInt(0, 512),
+                barLevels: barLevels,             // Fallback levels when audio is off
             };
         }
 
         function updateShape(shape, dt) {
             // Age the shape
             shape.age += dt;
-            
+
             // Calculate life remaining (0-1)
             shape.life = Math.max(0, 1 - shape.age / shape.maxLife);
-            
-            // === SCALE ← bass energy / RMS ===
-            // Bass makes shapes bigger
-            const bassInfluence = features.bass * settings.sensitivity;
-            const rmsInfluence = features.rms * settings.sensitivity * 2;
-            shape.targetScale = 20 + (bassInfluence * 150) + (rmsInfluence * 80);
-            shape.targetScale = Math.min(200, shape.targetScale);
-            
-            // Smoothly approach target scale
-            shape.scale += (shape.targetScale - shape.scale) * 0.1;
-            
-            // === POSITION ← random walk nudged by spectral flux ===
-            // Flux adds chaos to the movement
+
+            // (No scale updates: shape.scale is fixed at birth.
+            //  No rotation updates: shapes never rotate.)
+
+            // === POSITION ← random walk + flux nudge + ZCR jitter ===
+            // Spectral flux (sound CHANGING) nudges the walk;
+            // zero-crossing rate (noiziness) adds sharp jitter.
             const fluxNudge = features.flux * settings.chaos * 50;
-            shape.vx += randomRange(-fluxNudge, fluxNudge) * dt;
-            shape.vy += randomRange(-fluxNudge, fluxNudge) * dt;
-            
+            const zcrJitter = features.zcr * settings.sensitivity * 40;
+            shape.vx += (randomRange(-fluxNudge, fluxNudge) +
+                         randomRange(-zcrJitter, zcrJitter)) * dt;
+            shape.vy += (randomRange(-fluxNudge, fluxNudge) +
+                         randomRange(-zcrJitter, zcrJitter)) * dt;
+
             // Apply chaos to velocity
             shape.vx += randomRange(-1, 1) * settings.chaos * dt * 5;
             shape.vy += randomRange(-1, 1) * settings.chaos * dt * 5;
-            
+
             // Damping (friction)
             shape.vx *= 0.98;
             shape.vy *= 0.98;
-            
+
             // Update position
             shape.x += shape.vx;
             shape.y += shape.vy;
-            
+
             // Wrap around edges
             if (shape.x < -100) shape.x = settings.outputWidth + 100;
             if (shape.x > settings.outputWidth + 100) shape.x = -100;
             if (shape.y < -100) shape.y = settings.outputHeight + 100;
             if (shape.y > settings.outputHeight + 100) shape.y = -100;
-            
-            // === OPACITY ← treble energy ===
-            // Treble makes shapes more transparent (or opaque)
+
+            // === OPACITY ← treble energy + RMS baseline ===
+            // Treble adds transparency sparkle; overall loudness raises
+            // the baseline so quiet passages fade back.
             const trebleInfluence = features.treble * settings.sensitivity;
-            shape.opacity = Math.max(0.1, Math.min(1.0, 
-                0.3 + trebleInfluence * 0.7 * shape.life));
-            
-            // === FILL ← onset/beat pulse ===
-            // Beats toggle fill on/off
+            const rmsInfluence = features.rms * settings.sensitivity;
+            shape.opacity = Math.max(0.05, Math.min(1.0,
+                (0.25 + trebleInfluence * 0.5 + rmsInfluence * 0.8) * shape.life));
+
+            // === FILL ← onset/beat pulse + bass weight ===
+            // Beats toggle fill on/off; heavy bass forces solid shapes.
             if (features.onset) {
                 shape.filled = !shape.filled;
             }
-            
-            // === OUTLINE WIDTH ← mid-band energy ===
+            if (features.bass * settings.sensitivity > 0.5) {
+                shape.filled = true;
+            }
+
+            // === OUTLINE WIDTH ← mid-band energy + flux spikes ===
             const midInfluence = features.mid * settings.sensitivity;
-            shape.lineWidth = 1 + midInfluence * 8;
-            
+            const fluxSpike = Math.min(6, features.flux * settings.sensitivity * 40);
+            shape.lineWidth = 1 + midInfluence * 8 + fluxSpike;
+
             // === BLEND MODE ← spectral centroid thresholds ===
             if (settings.blendMode === 'auto') {
                 // Low centroid (bass) = normal, High centroid (treble) = screen/add
@@ -1226,19 +1357,12 @@
             } else {
                 shape.blendMode = settings.blendMode;
             }
-            
+
             // === LAYER ORDER ← bass/treble ratio ===
             // More bass = further back, more treble = further forward
             const ratio = features.bass / (features.treble + 0.01);
             shape.layer = Math.floor(ratio * 10);
-            
-            // === ROTATION ===
-            shape.rotation += shape.rotationSpeed;
-            
-            // Rotation speed influenced by flux
-            shape.rotationSpeed += randomRange(-0.001, 0.001) * features.flux * settings.chaos;
-            shape.rotationSpeed *= 0.99;
-            
+
             // Update color from settings
             shape.color = settings.color;
         }
@@ -1253,9 +1377,10 @@
             // Calculate spawn RATE (shapes per second), not a per-frame count.
             // Baseline of 3/sec so there is always some visual activity.
             let rate = 3;
-            rate += features.rms * settings.sensitivity * 60;  // louder = more shapes
-            rate += settings.chaos * 15;                        // chaos = more shapes
-            rate += features.bass * settings.sensitivity * 20;  // bass = more shapes
+            rate += features.rms * settings.sensitivity * 60;   // louder = more shapes
+            rate += settings.chaos * 15;                         // chaos = more shapes
+            rate += features.bass * settings.sensitivity * 20;   // bass = more shapes
+            rate += features.flux * settings.sensitivity * 120;  // spectral change = bursts
 
             // Accumulate fractional spawns and spawn whole shapes
             spawnAccumulator += rate * dt;
@@ -1273,6 +1398,42 @@
                 if (shape) {
                     shapes.push(shape);
                 }
+            }
+        }
+
+        // Trigger and decay full-screen strobe flashes. Onsets start a flash
+        // only when RMS/bass/flux win the seeded probability roll. The time
+        // gate is a hard safety cap: faster music cannot create faster flashes.
+        function updateStrobe(now, dt) {
+            strobeFlash = Math.max(0, strobeFlash - dt * 4.5);
+            if (strobeFlash === 0 && strobeLines.length > 0) {
+                strobeLines = [];
+            }
+
+            if (settings.strobe <= 0 || !features.onset) return;
+            if (now - lastStrobeTime < STROBE_MIN_INTERVAL) return;
+
+            const energy = Math.min(1,
+                features.rms * settings.sensitivity * 6 +
+                features.bass * settings.sensitivity * 0.5 +
+                features.flux * settings.sensitivity * 4);
+            const chance = settings.strobe * (0.3 + energy * 0.7);
+            if (prng() > chance) return;
+
+            lastStrobeTime = now;
+            strobeFlash = 0.45 + settings.strobe * 0.55;
+            strobeColor = prng() < 0.22 ? 'W' : settings.color;
+            strobeLines = [
+                { vertical: false, position: prng() },
+                { vertical: true, position: prng() }
+            ];
+
+            // Higher intensity adds a second horizontal/vertical pair.
+            if (settings.strobe > 0.65) {
+                strobeLines.push(
+                    { vertical: false, position: prng() },
+                    { vertical: true, position: prng() }
+                );
             }
         }
 
@@ -1308,8 +1469,42 @@
                 drawShape(shape);
             }
 
+            // Full-screen flash and line burst sit above the shapes.
+            drawStrobeOverlay();
+
             // Remove dead shapes
             shapes = shapes.filter(s => s.life > 0);
+        }
+
+        function drawStrobeOverlay() {
+            if (strobeFlash <= 0 || settings.strobe <= 0) return;
+
+            const color = COLORS[strobeColor];
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+
+            // A low-alpha color wash flashes the whole canvas without
+            // completely hiding the shapes underneath.
+            ctx.fillStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${0.16 * strobeFlash * settings.strobe})`;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Every strobe line spans the full canvas width or height.
+            ctx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${0.8 * strobeFlash})`;
+            ctx.lineWidth = 1 + strobeFlash * 4;
+            ctx.beginPath();
+            for (const line of strobeLines) {
+                if (line.vertical) {
+                    const x = line.position * canvas.width;
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, canvas.height);
+                } else {
+                    const y = line.position * canvas.height;
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(canvas.width, y);
+                }
+            }
+            ctx.stroke();
+            ctx.restore();
         }
 
         // Draw a pulsing circle and hint text when audio is not running
@@ -1342,51 +1537,62 @@
 
         function drawShape(shape) {
             const color = COLORS[shape.color];
-            const alpha = shape.opacity * shape.life;
-            
+            // Flashes briefly brighten existing shapes as well as the canvas.
+            const alpha = Math.min(1,
+                shape.opacity * shape.life + strobeFlash * settings.strobe * 0.35);
+
             // Set blend mode
             ctx.globalCompositeOperation = shape.blendMode;
-            
+
             // Set color with opacity
             const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
             ctx.strokeStyle = colorStr;
             ctx.fillStyle = colorStr;
-            ctx.lineWidth = shape.lineWidth;
-            
+            // Full-canvas lines get an extra thickness punch during a flash.
+            const strobeWidth = shape.type === 'lines' ? 1.5 : 0.35;
+            ctx.lineWidth = shape.lineWidth * (1 + strobeFlash * strobeWidth);
+
             // Save context state
             ctx.save();
-            
-            // Move to shape position and rotate
+
+            // Move to shape position (NO rotation: shapes stay upright)
             ctx.translate(shape.x, shape.y);
-            ctx.rotate(shape.rotation);
-            
+
+            // === DASH PATTERN ← zero-crossing rate ===
+            // Noisy/percussive sound (high ZCR) turns outlines dashed.
+            // ctx.save()/restore() above resets the dash afterwards.
+            if (!shape.filled && features.zcr * settings.sensitivity > 0.12) {
+                const dash = Math.max(2, shape.lineWidth * 2);
+                ctx.setLineDash([dash, dash]);
+            }
+
             // Draw based on shape type
             switch (shape.type) {
                 case 'circle':
-                    drawCircle(shape, colorStr);
+                    drawCircle(shape);
                     break;
                 case 'square':
-                    drawSquare(shape, colorStr);
+                    drawSquare(shape);
                     break;
                 case 'x':
-                    drawX(shape, colorStr);
+                    drawX(shape);
                     break;
                 case 'plus':
-                    drawPlus(shape, colorStr);
+                    drawPlus(shape);
                     break;
                 case 'bars':
-                    drawBars(shape, colorStr);
+                    drawBars(shape);
                     break;
                 case 'lines':
-                    drawLines(shape, colorStr);
+                    drawLines(shape);
                     break;
             }
-            
+
             // Restore context state
             ctx.restore();
         }
 
-        function drawCircle(shape, colorStr) {
+        function drawCircle(shape) {
             ctx.beginPath();
             ctx.arc(0, 0, shape.scale / 2, 0, Math.PI * 2);
             if (shape.filled) {
@@ -1396,7 +1602,7 @@
             }
         }
 
-        function drawSquare(shape, colorStr) {
+        function drawSquare(shape) {
             const size = shape.scale / 2;
             ctx.beginPath();
             ctx.rect(-size, -size, size * 2, size * 2);
@@ -1407,34 +1613,84 @@
             }
         }
 
-        function drawX(shape, colorStr) {
-            const size = shape.scale / 2;
+        // Trace a 12-point PLUS-sign polygon centered on (0,0).
+        // R = outer radius (half the shape size), w = arm half-thickness.
+        // This is a real bold shape with area, not two crossing lines,
+        // so it can be filled solid or shown as a thick outline.
+        function tracePlusPath(R, w) {
             ctx.beginPath();
-            ctx.moveTo(-size, -size);
-            ctx.lineTo(size, size);
-            ctx.moveTo(size, -size);
-            ctx.lineTo(-size, size);
-            ctx.stroke();
+            ctx.moveTo(-w, -R);
+            ctx.lineTo(w, -R);
+            ctx.lineTo(w, -w);
+            ctx.lineTo(R, -w);
+            ctx.lineTo(R, w);
+            ctx.lineTo(w, w);
+            ctx.lineTo(w, R);
+            ctx.lineTo(-w, R);
+            ctx.lineTo(-w, w);
+            ctx.lineTo(-R, w);
+            ctx.lineTo(-R, -w);
+            ctx.lineTo(-w, -w);
+            ctx.closePath();
         }
 
-        function drawPlus(shape, colorStr) {
-            const size = shape.scale / 2;
-            ctx.beginPath();
-            ctx.moveTo(-size, 0);
-            ctx.lineTo(size, 0);
-            ctx.moveTo(0, -size);
-            ctx.lineTo(0, size);
-            ctx.stroke();
+        function drawPlus(shape) {
+            const R = shape.scale / 2;
+            const w = R * 0.32;  // arm thickness: bold but still plus-shaped
+            tracePlusPath(R, w);
+            if (shape.filled) {
+                ctx.fill();
+            } else {
+                ctx.stroke();
+            }
         }
 
-        function drawBars(shape, colorStr) {
-            // Draw 3 vertical bars of varying heights
-            const barWidth = shape.scale / 6;
-            const maxHeight = shape.scale;
-            
-            for (let i = -1; i <= 1; i++) {
-                const height = maxHeight * (0.3 + prng() * 0.7);
-                const x = i * barWidth * 1.5;
+        function drawX(shape) {
+            const R = shape.scale / 2;
+            const w = R * 0.32;
+            // An X is just a plus rotated 45 degrees. We rotate the POINTS
+            // mathematically (not the canvas), so shapes still never rotate.
+            const c = Math.SQRT1_2;  // cos(45°) = sin(45°) = √2/2
+            const points = [
+                [-w, -R], [w, -R], [w, -w], [R, -w], [R, w], [w, w],
+                [w, R], [-w, R], [-w, w], [-R, w], [-R, -w], [-w, -w]
+            ];
+            ctx.beginPath();
+            points.forEach(([px, py], i) => {
+                const rx = px * c - py * c;
+                const ry = px * c + py * c;
+                if (i === 0) ctx.moveTo(rx, ry);
+                else ctx.lineTo(rx, ry);
+            });
+            ctx.closePath();
+            if (shape.filled) {
+                ctx.fill();
+            } else {
+                ctx.stroke();
+            }
+        }
+
+        function drawBars(shape) {
+            // Bar COUNT ← mid-band energy (3 to 8 bars).
+            // Bar HEIGHTS ← live frequency spectrum bins (each shape listens
+            // at its own spectrumOffset), or its fixed random levels when
+            // audio is not running.
+            const count = 3 + Math.floor(features.mid * settings.sensitivity * 5);
+            const barWidth = shape.scale / (count * 1.6);
+            const binCount = frequencyData ? frequencyData.length : 0;
+
+            for (let i = 0; i < count; i++) {
+                let level;
+                if (isRunning && binCount > 0) {
+                    // Sample a real spectrum bin (spread bins apart so
+                    // neighbor bars show different frequencies)
+                    const bin = (shape.spectrumOffset + i * 8) % binCount;
+                    level = frequencyData[bin] / 255;
+                } else {
+                    level = shape.barLevels[i % shape.barLevels.length];
+                }
+                const height = Math.max(4, level * shape.scale * 1.6);
+                const x = (i - (count - 1) / 2) * barWidth * 1.6;
                 ctx.beginPath();
                 ctx.rect(x - barWidth / 2, -height / 2, barWidth, height);
                 if (shape.filled) {
@@ -1445,18 +1701,44 @@
             }
         }
 
-        function drawLines(shape, colorStr) {
-            // Draw 3 horizontal lines
-            const width = shape.scale;
-            const spacing = shape.scale / 4;
-            
-            for (let i = -1; i <= 1; i++) {
-                const y = i * spacing;
-                ctx.beginPath();
-                ctx.moveTo(-width / 2, y);
-                ctx.lineTo(width / 2, y);
-                ctx.stroke();
+        function drawLines(shape) {
+            // Horizontal count follows treble; vertical count follows mids.
+            // Each shape draws a drifting grid, not short local segments.
+            const horizontalCount = 1 + Math.floor(features.treble * settings.sensitivity * 2);
+            const verticalCount = 1 + Math.floor(features.mid * settings.sensitivity * 2);
+
+            // drawShape has translated the canvas to (shape.x, shape.y).
+            // These local coordinates therefore reach the actual canvas edges.
+            const left = -shape.x;
+            const right = canvas.width - shape.x;
+            const top = -shape.y;
+            const bottom = canvas.height - shape.y;
+
+            const spacingY = canvas.height / horizontalCount;
+            const spacingX = canvas.width / verticalCount;
+            const offsetY = ((shape.y % spacingY) + spacingY) % spacingY;
+            const offsetX = ((shape.x % spacingX) + spacingX) % spacingX;
+
+            ctx.beginPath();
+
+            // Full-width horizontal lines. Modulo positioning keeps the grid
+            // distributed over the canvas as the shape moves.
+            for (let i = 0; i < horizontalCount; i++) {
+                const screenY = (offsetY + i * spacingY) % canvas.height;
+                const y = screenY - shape.y;
+                ctx.moveTo(left, y);
+                ctx.lineTo(right, y);
             }
+
+            // Full-height vertical lines.
+            for (let i = 0; i < verticalCount; i++) {
+                const screenX = (offsetX + i * spacingX) % canvas.width;
+                const x = screenX - shape.x;
+                ctx.moveTo(x, top);
+                ctx.lineTo(x, bottom);
+            }
+
+            ctx.stroke();
         }
 
         /* ============================================================
@@ -1473,7 +1755,15 @@
             
             // === Input Source Picker ===
             const sourcePicker = document.getElementById('input-source');
-            sourcePicker.addEventListener('change', updateSourceUI);
+            sourcePicker.addEventListener('change', () => {
+                updateSourceUI();
+                // Selecting Tab Audio is itself a user gesture: open Chrome's
+                // picker immediately instead of waiting for Start Audio.
+                if (sourcePicker.value === 'tab') {
+                    if (isRunning) stopAudio();
+                    startAudio();
+                }
+            });
             
             // === Device Picker ===
             document.getElementById('device-picker').addEventListener('change', () => {
@@ -1495,6 +1785,19 @@
             });
             setupSlider('chaos', 'chaos-value', (v) => {
                 settings.chaos = v;
+            });
+            // Respect the operating system's reduced-motion preference by
+            // defaulting full-screen strobe effects to off.
+            if (window.matchMedia &&
+                window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                document.getElementById('strobe').value = '0';
+            }
+            setupSlider('strobe', 'strobe-value', (v) => {
+                settings.strobe = v;
+                if (v === 0) {
+                    strobeFlash = 0;
+                    strobeLines = [];
+                }
             });
             setupSlider('smoothing', 'smoothing-value', (v) => {
                 settings.smoothing = v;
@@ -1572,25 +1875,35 @@
         }
 
         // Update UI based on selected input source
-        function updateSourceUI() {
+        function updateSourceUI(refreshDevices = true) {
             const source = document.getElementById('input-source').value;
             const devicePicker = document.getElementById('device-picker');
             const fileInput = document.getElementById('file-input');
             const hint = document.getElementById('source-hint');
-            
+            const startButton = document.getElementById('btn-start');
+
             // Hide all source-specific controls
             devicePicker.style.display = 'none';
             fileInput.style.display = 'none';
-            
+            hint.style.color = '';
+            hint.style.whiteSpace = '';
+            startButton.textContent = source === 'tab' ? 'Choose Tab & Start' : 'Start Audio';
+
             if (source === 'mic') {
                 devicePicker.style.display = 'block';
-                hint.textContent = 'Select your microphone or audio device (e.g., BlackHole for system audio on Mac).';
-                enumerateDevices();
+                hint.innerHTML = 'For Mac system audio: set macOS <strong>Output</strong> to ' +
+                    '<strong>Multi-Output Device</strong> (speakers + BlackHole), then select ' +
+                    '<strong>BlackHole 2ch</strong> here. Multi-Output Device is output-only. ' +
+                    'Chrome may label BlackHole as “Microphone”.';
+                if (refreshDevices) enumerateDevices();
             } else if (source === 'file') {
                 fileInput.style.display = 'block';
                 hint.textContent = 'Choose an audio file (MP3, WAV, OGG, etc.).';
             } else if (source === 'tab') {
-                hint.innerHTML = 'Chrome only: After clicking Start, select a tab and CHECK "Share tab audio".';
+                hint.textContent = isRunning
+                    ? 'Capturing browser tab audio. Stop sharing in Chrome to end capture.'
+                    : 'Chrome should open its tab picker now. Select a tab and check ' +
+                      '"Share tab audio". If it does not open, click Choose Tab & Start.';
             }
         }
 
@@ -1629,12 +1942,18 @@
             const btnStop = document.getElementById('btn-stop');
             const statusDot = document.getElementById('status-dot');
             const statusText = document.getElementById('status-text');
-            
+            document.getElementById('input-source').disabled = isStarting;
+
             if (isRunning) {
                 btnStart.disabled = true;
                 btnStop.disabled = false;
                 statusDot.classList.add('active');
                 statusText.textContent = 'Audio running';
+            } else if (isStarting) {
+                btnStart.disabled = true;
+                btnStop.disabled = true;
+                statusDot.classList.remove('active');
+                statusText.textContent = 'Waiting for audio source…';
             } else {
                 btnStart.disabled = false;
                 btnStop.disabled = true;
@@ -1645,6 +1964,10 @@
 
         // Update readout display
         function updateReadout() {
+            const inputReadout = document.getElementById('readout-input');
+            inputReadout.textContent = activeInputLabel || '--';
+            inputReadout.title = activeInputLabel;
+
             // 4 decimals: quiet signals (0.0050) stay visible instead of
             // rounding to 0.000, which helps troubleshooting mic issues.
             document.getElementById('readout-rms').textContent = features.rms.toFixed(4);
@@ -1668,13 +1991,14 @@
             let checklist = '';
             if (source === 'mic') {
                 checklist =
-                    'No signal from the microphone. Check that:\n' +
+                    'No signal from "' + (activeInputLabel || 'selected input') + '". Check that:\n' +
                     '1. Your OS mic permission is ALLOWED for this browser\n' +
                     '   (macOS: System Settings → Privacy → Microphone)\n' +
                     '2. The correct input device is selected above\n' +
                     '3. Your input volume is turned up (OS sound settings)\n' +
-                    '4. If using BlackHole, audio is actually routed into it\n' +
-                    'Then speak or play music and watch the RMS readout.';
+                    '4. For BlackHole, macOS Output uses Multi-Output Device\n' +
+                    '   with BlackHole enabled (Multi-Output itself is output-only)\n' +
+                    'Then play system sound and watch the RMS readout.';
             } else if (source === 'tab') {
                 checklist =
                     'No signal from the tab. Check that:\n' +
@@ -1698,49 +2022,65 @@
             const hint = document.getElementById('source-hint');
             hint.style.color = '';
             hint.style.whiteSpace = '';
-            updateSourceUI();  // restore the normal hint text
+            updateSourceUI(false);  // restore hint without resetting device selection
         }
 
         // Main start audio function
         async function startAudio() {
+            if (isStarting || isRunning) return;
+
             const source = document.getElementById('input-source').value;
-            
+            isStarting = true;
+            updateUIState();
+
             try {
-                // Initialize audio context (must be from user gesture)
-                await initAudio();
-                
                 let success = false;
-                
-                if (source === 'mic') {
-                    const deviceId = document.getElementById('device-picker').value;
-                    success = await startMicrophone(deviceId || undefined);
-                } else if (source === 'file') {
-                    const fileInput = document.getElementById('file-input');
-                    if (fileInput.files.length === 0) {
-                        alert('Please choose an audio file first.');
-                        return;
-                    }
-                    success = await startFile(fileInput.files[0]);
-                } else if (source === 'tab') {
+
+                if (source === 'tab') {
+                    // startTabAudio calls getDisplayMedia before its first
+                    // await, preserving the selection/click user gesture.
                     success = await startTabAudio();
+                } else {
+                    // Microphone and file sources initialize audio first.
+                    await initAudio();
+
+                    if (source === 'mic') {
+                        const deviceId = document.getElementById('device-picker').value;
+                        success = await startMicrophone(deviceId || undefined);
+                    } else if (source === 'file') {
+                        const fileInput = document.getElementById('file-input');
+                        if (fileInput.files.length === 0) {
+                            alert('Please choose an audio file first.');
+                            return;
+                        }
+                        success = await startFile(fileInput.files[0]);
+                    }
                 }
-                
+
                 if (success) {
                     isRunning = true;
                     silentStrikes = 0;
-                    updateUIState();
-                    // Debug info: check the browser console (F12) if the
-                    // visualization doesn't appear. You should see
-                    // "state: running" and non-zero RMS values when sound plays.
+                    strobeFlash = 0;
+                    strobeLines = [];
+                    lastStrobeTime = -1000;
                     console.log('[SOUNDVIZ] Audio started. Source:', source,
+                        '| input:', activeInputLabel,
                         '| AudioContext state:', audioContext.state,
                         '| sampleRate:', audioContext.sampleRate);
                 } else {
                     console.warn('[SOUNDVIZ] Audio source failed to start:', source);
+                    if (source === 'tab') {
+                        document.getElementById('source-hint').textContent =
+                            'Tab capture was cancelled or blocked. Click Choose Tab & Start to retry.';
+                    }
                 }
             } catch (err) {
                 console.error('Start audio error:', err);
                 alert('Failed to start audio:\n\n' + err.message);
+            } finally {
+                isStarting = false;
+                updateUIState();
+                updateReadout();
             }
         }
 
@@ -1751,10 +2091,11 @@
            requestAnimationFrame calls this function ~60 times per second.
            Each frame:
            1. Analyze the audio
-           2. Spawn new shapes
-           3. Update existing shapes
-           4. Render everything
-           5. Update the readout display
+           2. Trigger/decay strobe flashes
+           3. Spawn new shapes
+           4. Update existing shapes
+           5. Render everything
+           6. Update the readout display
             ============================================================ */
 
         let lastFrameTime = performance.now();
@@ -1770,10 +2111,13 @@
                 // Step 1: Analyze audio
                 analyzeAudio();
 
-                // Step 2: Spawn new shapes based on audio
+                // Step 2: Trigger/decay full-screen strobe flashes
+                updateStrobe(now, dt);
+
+                // Step 3: Spawn new shapes based on audio
                 spawnShapes(dt);
 
-                // Step 3: Update all shapes
+                // Step 4: Update all shapes
                 for (const shape of shapes) {
                     updateShape(shape, dt);
                 }
@@ -1799,10 +2143,10 @@
                 }
             }
             
-            // Step 4: Render (always, even when audio is stopped)
+            // Step 5: Render (always, even when audio is stopped)
             render();
-            
-            // Step 5: Update readout
+
+            // Step 6: Update readout
             updateReadout();
             
             // Request next frame
