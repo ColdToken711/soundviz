@@ -1,0 +1,1680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SOUNDVIZ — Interactive Sound Visualizer</title>
+    <!--
+        SOUNDVIZ - A semi-randomized, interactive sound visualizer
+        ============================================================
+        This is a SINGLE FILE web app. No frameworks, no build tools.
+        Just open this file in a browser and it works!
+
+        WHAT IT DOES:
+        - Listens to sound from your microphone, a file, or a browser tab
+        - Analyzes the sound in real-time (volume, bass, treble, beat, etc.)
+        - Draws colorful shapes on a canvas that dance to the music
+
+        HOW TO USE:
+        1. Open this file in Chrome or Firefox
+        2. Click "Start Audio"
+        3. Pick your sound source (mic, file, or tab)
+        4. Watch the shapes react to the sound!
+
+        TECH NOTES (for the curious):
+        - Drawing: HTML5 Canvas 2D API
+        - Sound: Web Audio API (AudioContext + AnalyserNode)
+        - All code is vanilla JavaScript (no libraries)
+    -->
+    <style>
+        /* ============================================================
+           CSS STYLES
+           ============================================================
+           We use CSS Grid to create a clean layout:
+           - Left side: the canvas (where shapes are drawn)
+           - Right side: control panel (sliders, buttons, etc.)
+
+           The dark theme is easy on the eyes during late-night
+           visualization sessions!
+        */
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: #0a0a0a;
+            color: #e0e0e0;
+            overflow: hidden;
+            height: 100vh;
+        }
+
+        /* Main layout: canvas on left, controls on right */
+        #app {
+            display: grid;
+            grid-template-columns: 1fr 320px;
+            height: 100vh;
+        }
+
+        /* Canvas container - takes up most of the space */
+        #canvas-container {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #000;
+            overflow: hidden;
+            position: relative;
+        }
+
+        #canvas {
+            display: block;
+            background: #000;
+            max-width: 100%;
+            max-height: 100%;
+        }
+
+        /* Control panel - scrollable sidebar */
+        #controls {
+            background: #141414;
+            border-left: 1px solid #2a2a2a;
+            padding: 16px;
+            overflow-y: auto;
+            font-size: 13px;
+        }
+
+        /* Section headers in the control panel */
+        .section {
+            margin-bottom: 20px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid #2a2a2a;
+        }
+
+        .section:last-child {
+            border-bottom: none;
+        }
+
+        .section-title {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #888;
+            margin-bottom: 10px;
+        }
+
+        /* Buttons */
+        button {
+            background: #2a2a2a;
+            color: #e0e0e0;
+            border: 1px solid #3a3a3a;
+            padding: 8px 12px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: all 0.15s;
+            width: 100%;
+            margin-bottom: 6px;
+        }
+
+        button:hover {
+            background: #3a3a3a;
+            border-color: #4a4a4a;
+        }
+
+        button:active {
+            transform: scale(0.98);
+        }
+
+        button.primary {
+            background: #1a4a1a;
+            border-color: #2a6a2a;
+        }
+
+        button.primary:hover {
+            background: #2a5a2a;
+        }
+
+        button.danger {
+            background: #4a1a1a;
+            border-color: #6a2a2a;
+        }
+
+        button.danger:hover {
+            background: #5a2a2a;
+        }
+
+        button:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        /* Button row for side-by-side buttons */
+        .button-row {
+            display: flex;
+            gap: 6px;
+        }
+
+        .button-row button {
+            flex: 1;
+        }
+
+        /* Dropdowns and text inputs */
+        select, input[type="text"], input[type="number"] {
+            width: 100%;
+            background: #1a1a1a;
+            color: #e0e0e0;
+            border: 1px solid #3a3a3a;
+            padding: 6px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            margin-bottom: 6px;
+        }
+
+        select:focus, input:focus {
+            outline: none;
+            border-color: #5a5a5a;
+        }
+
+        /* File input styling */
+        input[type="file"] {
+            width: 100%;
+            font-size: 11px;
+            color: #888;
+            margin-bottom: 6px;
+        }
+
+        /* Sliders */
+        .slider-group {
+            margin-bottom: 12px;
+        }
+
+        .slider-label {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 4px;
+            font-size: 11px;
+            color: #aaa;
+        }
+
+        .slider-value {
+            color: #fff;
+            font-weight: 500;
+        }
+
+        input[type="range"] {
+            width: 100%;
+            height: 4px;
+            -webkit-appearance: none;
+            appearance: none;
+            background: #2a2a2a;
+            border-radius: 2px;
+            outline: none;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 14px;
+            height: 14px;
+            background: #4a9eff;
+            border-radius: 50%;
+            cursor: pointer;
+        }
+
+        input[type="range"]::-moz-range-thumb {
+            width: 14px;
+            height: 14px;
+            background: #4a9eff;
+            border-radius: 50%;
+            cursor: pointer;
+            border: none;
+        }
+
+        /* Color palette buttons (R/G/B/W) */
+        .color-palette {
+            display: flex;
+            gap: 6px;
+        }
+
+        .color-btn {
+            flex: 1;
+            padding: 10px;
+            font-weight: bold;
+            font-size: 14px;
+        }
+
+        .color-btn.active {
+            border-color: #fff;
+            box-shadow: 0 0 8px rgba(255, 255, 255, 0.3);
+        }
+
+        .color-btn[data-color="R"] { color: #ff4444; }
+        .color-btn[data-color="G"] { color: #44ff44; }
+        .color-btn[data-color="B"] { color: #4444ff; }
+        .color-btn[data-color="W"] { color: #ffffff; }
+
+        /* Shape toggle buttons */
+        .shape-toggles {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 4px;
+        }
+
+        .shape-btn {
+            padding: 8px 4px;
+            font-size: 11px;
+        }
+
+        .shape-btn.active {
+            background: #1a3a5a;
+            border-color: #2a5a8a;
+        }
+
+        /* Readout display (RMS, BPM, etc.) */
+        .readout {
+            background: #0a0a0a;
+            border: 1px solid #2a2a2a;
+            border-radius: 4px;
+            padding: 10px;
+            font-family: 'Courier New', monospace;
+            font-size: 11px;
+        }
+
+        .readout-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 4px;
+        }
+
+        .readout-row:last-child {
+            margin-bottom: 0;
+        }
+
+        .readout-label {
+            color: #666;
+        }
+
+        .readout-value {
+            color: #4a9eff;
+            font-weight: bold;
+        }
+
+        /* Status indicator */
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            color: #888;
+            margin-bottom: 8px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #444;
+        }
+
+        .status-dot.active {
+            background: #44ff44;
+            box-shadow: 0 0 6px #44ff44;
+        }
+
+        /* Hint text */
+        .hint {
+            font-size: 10px;
+            color: #555;
+            line-height: 1.4;
+            margin-top: 4px;
+        }
+
+        /* Seed input row */
+        .seed-row {
+            display: flex;
+            gap: 6px;
+        }
+
+        .seed-row input {
+            flex: 1;
+            margin-bottom: 0;
+        }
+
+        .seed-row button {
+            width: auto;
+            margin-bottom: 0;
+            white-space: nowrap;
+        }
+
+        /* Scrollbar styling for webkit browsers */
+        #controls::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        #controls::-webkit-scrollbar-track {
+            background: #0a0a0a;
+        }
+
+        #controls::-webkit-scrollbar-thumb {
+            background: #2a2a2a;
+            border-radius: 3px;
+        }
+    </style>
+</head>
+<body>
+    <!--
+        HTML STRUCTURE
+        ==============
+        #app contains two main areas:
+        1. #canvas-container - where the visualizer draws
+        2. #controls - the sidebar with all buttons and sliders
+    -->
+    <div id="app">
+        <!-- Canvas area - shapes are drawn here -->
+        <div id="canvas-container">
+            <canvas id="canvas"></canvas>
+        </div>
+
+        <!-- Control panel sidebar -->
+        <div id="controls">
+            <!-- Title -->
+            <div class="section">
+                <div class="section-title">SOUNDVIZ</div>
+                <div class="status">
+                    <div class="status-dot" id="status-dot"></div>
+                    <span id="status-text">Audio stopped</span>
+                </div>
+            </div>
+
+            <!-- Audio Source Selection -->
+            <div class="section">
+                <div class="section-title">Audio Source</div>
+                
+                <!-- Start/Stop button -->
+                <button id="btn-start" class="primary">Start Audio</button>
+                <button id="btn-stop" class="danger" disabled>Stop Audio</button>
+                
+                <!-- Input source picker -->
+                <select id="input-source">
+                    <option value="mic">Microphone / Audio Device</option>
+                    <option value="file">Audio File</option>
+                    <option value="tab" id="tab-option">Browser Tab Audio</option>
+                </select>
+                
+                <!-- Device picker (for microphone) -->
+                <select id="device-picker" style="display: none;">
+                    <option value="">Default device</option>
+                </select>
+                
+                <!-- File upload (for audio file) -->
+                <input type="file" id="file-input" accept="audio/*" style="display: none;">
+                
+                <div class="hint" id="source-hint">
+                    Select a source, then click Start Audio.
+                </div>
+            </div>
+
+            <!-- Sensitivity & Chaos Controls -->
+            <div class="section">
+                <div class="section-title">Response</div>
+                
+                <div class="slider-group">
+                    <div class="slider-label">
+                        <span>Sensitivity</span>
+                        <span class="slider-value" id="sensitivity-value">1.0</span>
+                    </div>
+                    <input type="range" id="sensitivity" min="0.1" max="3" step="0.1" value="1">
+                </div>
+                
+                <div class="slider-group">
+                    <div class="slider-label">
+                        <span>Chaos</span>
+                        <span class="slider-value" id="chaos-value">0.5</span>
+                    </div>
+                    <input type="range" id="chaos" min="0" max="1" step="0.05" value="0.5">
+                </div>
+                
+                <div class="slider-group">
+                    <div class="slider-label">
+                        <span>Smoothing</span>
+                        <span class="slider-value" id="smoothing-value">0.8</span>
+                    </div>
+                    <input type="range" id="smoothing" min="0" max="0.95" step="0.05" value="0.8">
+                </div>
+            </div>
+
+            <!-- Seed Control (for reproducible randomness) -->
+            <div class="section">
+                <div class="section-title">Random Seed</div>
+                <div class="seed-row">
+                    <input type="number" id="seed-input" value="12345" min="1" max="999999">
+                    <button id="btn-randomize">Random</button>
+                </div>
+                <div class="hint">
+                    Same seed = same pattern. Share seeds to share visuals!
+                </div>
+            </div>
+
+            <!-- Output Size Presets -->
+            <div class="section">
+                <div class="section-title">Output Size</div>
+                <select id="output-size">
+                    <option value="1280x720">1280 x 720 (HD)</option>
+                    <option value="1920x1080" selected>1920 x 1080 (Full HD)</option>
+                    <option value="3840x2160">3840 x 2160 (4K)</option>
+                    <option value="1080x1080">1080 x 1080 (Square)</option>
+                </select>
+            </div>
+
+            <!-- Color Palette -->
+            <div class="section">
+                <div class="section-title">Color</div>
+                <div class="color-palette">
+                    <button class="color-btn" data-color="R">R</button>
+                    <button class="color-btn" data-color="G">G</button>
+                    <button class="color-btn active" data-color="B">B</button>
+                    <button class="color-btn" data-color="W">W</button>
+                </div>
+            </div>
+
+            <!-- Blend Mode -->
+            <div class="section">
+                <div class="section-title">Blend Mode</div>
+                <select id="blend-mode">
+                    <option value="auto" selected>Auto (from sound)</option>
+                    <option value="normal">Normal</option>
+                    <option value="multiply">Multiply</option>
+                    <option value="screen">Screen</option>
+                    <option value="lighter">Add (lighter)</option>
+                </select>
+            </div>
+
+            <!-- Shape Toggles -->
+            <div class="section">
+                <div class="section-title">Shapes</div>
+                <div class="shape-toggles">
+                    <button class="shape-btn active" data-shape="circle">Circle</button>
+                    <button class="shape-btn active" data-shape="square">Square</button>
+                    <button class="shape-btn active" data-shape="x">X</button>
+                    <button class="shape-btn active" data-shape="plus">+</button>
+                    <button class="shape-btn active" data-shape="bars">Bars</button>
+                    <button class="shape-btn active" data-shape="lines">Lines</button>
+                </div>
+            </div>
+
+            <!-- Readout Display -->
+            <div class="section">
+                <div class="section-title">Readout</div>
+                <div class="readout">
+                    <div class="readout-row">
+                        <span class="readout-label">RMS</span>
+                        <span class="readout-value" id="readout-rms">0.000</span>
+                    </div>
+                    <div class="readout-row">
+                        <span class="readout-label">BPM</span>
+                        <span class="readout-value" id="readout-bpm">--</span>
+                    </div>
+                    <div class="readout-row">
+                        <span class="readout-label">Centroid</span>
+                        <span class="readout-value" id="readout-centroid">0 Hz</span>
+                    </div>
+                    <div class="readout-row">
+                        <span class="readout-label">Bass</span>
+                        <span class="readout-value" id="readout-bass">0.00</span>
+                    </div>
+                    <div class="readout-row">
+                        <span class="readout-label">Mid</span>
+                        <span class="readout-value" id="readout-mid">0.00</span>
+                    </div>
+                    <div class="readout-row">
+                        <span class="readout-label">Treble</span>
+                        <span class="readout-value" id="readout-treble">0.00</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /* ============================================================
+           SOUNDVIZ JAVASCRIPT
+           ============================================================
+           
+           This script is organized into sections:
+           1. CONSTANTS & STATE - Global variables
+           2. PRNG (Random Number Generator) - Seeded randomness
+           3. AUDIO ENGINE - Web Audio API setup and analysis
+           4. AUDIO FEATURES - RMS, spectrum, bands, onset, BPM
+           5. SHAPE SYSTEM - Creating and updating shapes
+           6. RENDERING - Drawing shapes on canvas
+           7. UI WIRING - Connecting buttons/sliders to code
+           8. MAIN LOOP - requestAnimationFrame at 60fps
+            ============================================================ */
+
+        'use strict';
+
+        /* ============================================================
+           SECTION 1: CONSTANTS & STATE
+           ============================================================ */
+
+        // Canvas and drawing context
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+
+        // Audio variables
+        let audioContext = null;       // The Web Audio API context
+        let analyser = null;           // Analyses the sound wave
+        let microphone = null;         // Microphone input source
+        let mediaStream = null;        // The raw media stream
+        let audioElement = null;       // For file playback
+        let audioSource = null;        // Connects audio to analyser
+        let isRunning = false;         // Is audio currently running?
+
+        // Audio analysis data arrays
+        let frequencyData = null;      // Frequency spectrum data
+        let timeData = null;           // Waveform time-domain data
+
+        // Audio features (calculated each frame)
+        const features = {
+            rms: 0,           // Root Mean Square (volume)
+            bass: 0,          // Bass energy (20-250 Hz)
+            mid: 0,           // Mid energy (250-2000 Hz)
+            treble: 0,        // Treble energy (2000-20000 Hz)
+            centroid: 0,      // Spectral centroid (brightness)
+            flux: 0,          // Spectral flux (change in spectrum)
+            zcr: 0,           // Zero-crossing rate (noisiness)
+            onset: false,     // Beat/onset detected this frame?
+            bpm: 0,           // Estimated beats per minute
+        };
+
+        // Previous spectrum for flux calculation
+        let prevSpectrum = null;
+
+        // BPM detection state
+        const beatHistory = [];        // Timestamps of detected beats
+        let lastBeatTime = 0;          // Last time a beat was detected
+        const BPM_THRESHOLD = 1.3;     // Sensitivity for beat detection
+        const BPM_MIN_INTERVAL = 200;  // Min ms between beats (300 BPM max)
+
+        // Shape storage
+        let shapes = [];               // Array of active shapes
+        const MAX_SHAPES = 200;        // Maximum shapes on screen
+
+        // PRNG state (seeded random)
+        let prng = null;               // The random number generator
+        let currentSeed = 12345;       // Current seed value
+
+        // User settings
+        const settings = {
+            sensitivity: 1.0,          // Multiplier for audio reactivity
+            chaos: 0.5,                // How chaotic the movement is
+            smoothing: 0.8,            // AnalyserNode smoothing
+            color: 'B',                // Current color (R/G/B/W)
+            blendMode: 'auto',         // Blend mode override
+            outputWidth: 1920,         // Canvas width
+            outputHeight: 1080,        // Canvas height
+            enabledShapes: {           // Which shapes are enabled
+                circle: true,
+                square: true,
+                x: true,
+                plus: true,
+                bars: true,
+                lines: true,
+            },
+        };
+
+        // Color definitions (R, G, B, W only)
+        const COLORS = {
+            R: { r: 255, g: 68, b: 68 },     // Red
+            G: { r: 68, g: 255, b: 68 },     // Green
+            B: { r: 68, g: 68, b: 255 },     // Blue
+            W: { r: 255, g: 255, b: 255 },   // White
+        };
+
+        // Shape types
+        const SHAPE_TYPES = ['circle', 'square', 'x', 'plus', 'bars', 'lines'];
+
+        /* ============================================================
+           SECTION 2: PRNG (Seeded Random Number Generator)
+           ============================================================
+           
+           We use mulberry32 - a simple but good random number generator.
+           The "seeded" part means: same seed = same sequence of random
+           numbers. This makes the visuals reproducible!
+            ============================================================ */
+
+        function mulberry32(seed) {
+            // Create a closure that generates random numbers from a seed
+            let a = seed >>> 0;  // Convert to unsigned 32-bit integer
+            return function() {
+                a |= 0;          // Convert to 32-bit integer
+                a = (a + 0x6D2B79F5) | 0;
+                let t = Math.imul(a ^ (a >>> 15), 1 | a);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        function initPRNG(seed) {
+            currentSeed = seed;
+            prng = mulberry32(seed);
+        }
+
+        // Helper: random float between min and max
+        function randomRange(min, max) {
+            return min + prng() * (max - min);
+        }
+
+        // Helper: random integer between min and max (inclusive)
+        function randomInt(min, max) {
+            return Math.floor(randomRange(min, max + 1));
+        }
+
+        // Helper: pick a random item from an array
+        function randomChoice(array) {
+            return array[Math.floor(prng() * array.length)];
+        }
+
+        /* ============================================================
+           SECTION 3: AUDIO ENGINE
+           ============================================================
+            
+           The Web Audio API lets us capture and analyze sound.
+           Signal chain: Source → AnalyserNode → Destination
+            
+           All sources (mic, file, tab) go through ONE analyser.
+            ============================================================ */
+
+        async function initAudio() {
+            // Create the AudioContext (the main audio engine)
+            // This must be created after a user gesture (button click)
+            // due to browser autoplay policies
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                
+                // Create the AnalyserNode - this analyzes the sound
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 2048;           // FFT size (frequency resolution)
+                analyser.smoothingTimeConstant = settings.smoothing;
+                
+                // Create data arrays for storing analysis results
+                const bufferLength = analyser.frequencyBinCount;
+                frequencyData = new Uint8Array(bufferLength);
+                timeData = new Uint8Array(bufferLength);
+                prevSpectrum = new Float32Array(bufferLength);
+                
+                // Connect analyser to destination (speakers)
+                // We DON'T connect source directly - that would cause feedback
+                analyser.connect(audioContext.destination);
+            }
+            
+            // Resume the context (needed if it was suspended)
+            if (audioContext.state === 'suspended') {
+                await audioContext.resume();
+            }
+        }
+
+        // Start microphone/audio device input
+        async function startMicrophone(deviceId) {
+            try {
+                // Build constraints for getUserMedia
+                const constraints = {
+                    audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+                    video: false
+                };
+                
+                // Request microphone access
+                mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+                
+                // Create a source node from the microphone stream
+                microphone = audioContext.createMediaStreamSource(mediaStream);
+                
+                // Connect microphone → analyser
+                microphone.connect(analyser);
+                
+                return true;
+            } catch (err) {
+                console.error('Microphone error:', err);
+                alert('Could not access microphone. Please grant permission and try again.\n\nError: ' + err.message);
+                return false;
+            }
+        }
+
+        // Start audio file playback
+        async function startFile(file) {
+            try {
+                // Clean up previous audio element if exists
+                if (audioElement) {
+                    audioElement.pause();
+                    audioElement = null;
+                }
+                
+                // Create object URL from the file
+                const url = URL.createObjectURL(file);
+                
+                // Create audio element
+                audioElement = new Audio(url);
+                audioElement.loop = true;
+                audioElement.crossOrigin = 'anonymous';
+                
+                // Create MediaElementSource (connects audio element to Web Audio)
+                audioSource = audioContext.createMediaElementSource(audioElement);
+                
+                // Connect: audio element → analyser
+                audioSource.connect(analyser);
+                
+                // Play the audio
+                await audioElement.play();
+                
+                return true;
+            } catch (err) {
+                console.error('File playback error:', err);
+                alert('Could not play audio file.\n\nError: ' + err.message);
+                return false;
+            }
+        }
+
+        // Start browser tab audio capture
+        async function startTabAudio() {
+            try {
+                // getDisplayMedia can capture tab audio (Chrome only)
+                // We need video:true even though we only want audio
+                mediaStream = await navigator.mediaDevices.getDisplayMedia({
+                    video: true,
+                    audio: {
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: false
+                    }
+                });
+                
+                // Check if audio track exists
+                const audioTracks = mediaStream.getAudioTracks();
+                if (audioTracks.length === 0) {
+                    alert('No audio track found. Make sure to:
+1. Select a browser tab
+2. Check "Share tab audio" checkbox
+
+Tab audio only works in Chrome.');
+                    mediaStream.getTracks().forEach(t => t.stop());
+                    return false;
+                }
+                
+                // Create source from the display stream
+                microphone = audioContext.createMediaStreamSource(mediaStream);
+                
+                // Connect: tab audio → analyser
+                microphone.connect(analyser);
+                
+                // Handle stream ending (user clicks "Stop sharing")
+                mediaStream.getVideoTracks()[0].addEventListener('ended', () => {
+                    stopAudio();
+                });
+                
+                return true;
+            } catch (err) {
+                console.error('Tab capture error:', err);
+                if (err.name === 'NotAllowedError') {
+                    // User cancelled - don't show error
+                    return false;
+                }
+                alert('Could not capture tab audio.\n\nMake sure you:\n1. Use Chrome\n2. Select a tab\n3. Check "Share tab audio"\n\nError: ' + err.message);
+                return false;
+            }
+        }
+
+        // Stop all audio
+        function stopAudio() {
+            isRunning = false;
+            
+            // Stop microphone/stream
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+                mediaStream = null;
+            }
+            
+            // Disconnect microphone node
+            if (microphone) {
+                microphone.disconnect();
+                microphone = null;
+            }
+            
+            // Stop file playback
+            if (audioElement) {
+                audioElement.pause();
+                audioElement.src = '';
+                audioElement = null;
+            }
+            
+            // Disconnect file source
+            if (audioSource) {
+                audioSource.disconnect();
+                audioSource = null;
+            }
+            
+            // Update UI
+            updateUIState();
+        }
+
+        // Enumerate available audio input devices
+        async function enumerateDevices() {
+            try {
+                // First, request permission to enumerate devices
+                // (browsers require this for security)
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                stream.getTracks().forEach(t => t.stop());
+                
+                // Now enumerate all devices
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const audioInputs = devices.filter(d => d.kind === 'audioinput');
+                
+                // Populate the device picker dropdown
+                const picker = document.getElementById('device-picker');
+                picker.innerHTML = '<option value="">Default device</option>';
+                
+                audioInputs.forEach((device, index) => {
+                    const option = document.createElement('option');
+                    option.value = device.deviceId;
+                    option.textContent = device.label || `Device ${index + 1}`;
+                    picker.appendChild(option);
+                });
+                
+                return audioInputs;
+            } catch (err) {
+                console.error('Device enumeration error:', err);
+                return [];
+            }
+        }
+
+        /* ============================================================
+           SECTION 4: AUDIO FEATURE EXTRACTION
+           ============================================================
+            
+           Each frame, we analyze the sound and extract features:
+           - RMS: overall volume
+           - Bass/Mid/Treble: energy in frequency bands
+           - Spectral centroid: "brightness" of the sound
+           - Spectral flux: how much the spectrum changed
+           - Zero-crossing rate: how "noisy" the signal is
+           - Onset detection: did a beat just happen?
+           - BPM: estimated tempo
+            ============================================================ */
+
+        function analyzeAudio() {
+            if (!analyser) return;
+            
+            // Get frequency domain data (spectrum)
+            analyser.getByteFrequencyData(frequencyData);
+            
+            // Get time domain data (waveform)
+            analyser.getByteTimeDomainData(timeData);
+            
+            // Calculate all features
+            calculateRMS();
+            calculateBands();
+            calculateCentroid();
+            calculateFlux();
+            calculateZCR();
+            detectOnset();
+            estimateBPM();
+        }
+
+        // Calculate RMS (Root Mean Square) - overall volume
+        function calculateRMS() {
+            let sum = 0;
+            for (let i = 0; i < timeData.length; i++) {
+                // Convert from 0-255 to -1 to 1
+                const sample = (timeData[i] - 128) / 128;
+                sum += sample * sample;
+            }
+            // RMS = sqrt(average of squares)
+            features.rms = Math.sqrt(sum / timeData.length);
+        }
+
+        // Calculate energy in bass/mid/treble bands
+        function calculateBands() {
+            const nyquist = audioContext.sampleRate / 2;
+            const binSize = nyquist / frequencyData.length;
+            
+            // Helper to convert frequency to bin index
+            const freqToBin = (freq) => Math.floor(freq / binSize);
+            
+            // Define band ranges in Hz
+            const bassStart = freqToBin(20);
+            const bassEnd = freqToBin(250);
+            const midStart = freqToBin(250);
+            const midEnd = freqToBin(2000);
+            const trebleStart = freqToBin(2000);
+            const trebleEnd = freqToBin(20000);
+            
+            // Calculate average energy in each band
+            features.bass = averageBand(bassStart, bassEnd) / 255;
+            features.mid = averageBand(midStart, midEnd) / 255;
+            features.treble = averageBand(trebleStart, trebleEnd) / 255;
+        }
+
+        // Helper: average frequency data in a range of bins
+        function averageBand(startBin, endBin) {
+            let sum = 0;
+            let count = 0;
+            for (let i = startBin; i <= endBin && i < frequencyData.length; i++) {
+                sum += frequencyData[i];
+                count++;
+            }
+            return count > 0 ? sum / count : 0;
+        }
+
+        // Calculate spectral centroid (brightness of sound)
+        // High centroid = bright/trebly, Low centroid = dark/bassy
+        function calculateCentroid() {
+            const nyquist = audioContext.sampleRate / 2;
+            const binSize = nyquist / frequencyData.length;
+            
+            let weightedSum = 0;
+            let totalEnergy = 0;
+            
+            for (let i = 0; i < frequencyData.length; i++) {
+                const magnitude = frequencyData[i] / 255;
+                const frequency = i * binSize;
+                weightedSum += frequency * magnitude;
+                totalEnergy += magnitude;
+            }
+            
+            features.centroid = totalEnergy > 0 ? weightedSum / totalEnergy : 0;
+        }
+
+        // Calculate spectral flux (how much the spectrum changed)
+        // High flux = lots of change (good for detecting onsets)
+        function calculateFlux() {
+            let flux = 0;
+            for (let i = 0; i < frequencyData.length; i++) {
+                const current = frequencyData[i] / 255;
+                const diff = current - prevSpectrum[i];
+                // Only count positive differences (energy increases)
+                flux += Math.max(0, diff);
+                // Store current for next frame
+                prevSpectrum[i] = current;
+            }
+            features.flux = flux / frequencyData.length;
+        }
+
+        // Calculate zero-crossing rate (how often signal crosses zero)
+        // High ZCR = noisy/percussive, Low ZCR = tonal/smooth
+        function calculateZCR() {
+            let crossings = 0;
+            for (let i = 1; i < timeData.length; i++) {
+                const prev = timeData[i - 1] - 128;
+                const curr = timeData[i] - 128;
+                // Check if sign changed (crossed zero)
+                if ((prev >= 0 && curr < 0) || (prev < 0 && curr >= 0)) {
+                    crossings++;
+                }
+            }
+            features.zcr = crossings / timeData.length;
+        }
+
+        // Detect onsets (sudden increases in energy = beats)
+        function detectOnset() {
+            const now = performance.now();
+            
+            // Simple onset detection: flux above threshold
+            // Also enforce minimum time between onsets
+            const fluxThreshold = 0.02 * settings.sensitivity;
+            
+            if (features.flux > fluxThreshold && 
+                now - lastBeatTime > BPM_MIN_INTERVAL) {
+                features.onset = true;
+                lastBeatTime = now;
+                beatHistory.push(now);
+                
+                // Keep only recent beats (last 5 seconds)
+                while (beatHistory.length > 0 && now - beatHistory[0] > 5000) {
+                    beatHistory.shift();
+                }
+            } else {
+                features.onset = false;
+            }
+        }
+
+        // Estimate BPM from beat history
+        function estimateBPM() {
+            if (beatHistory.length < 2) {
+                features.bpm = 0;
+                return;
+            }
+            
+            // Calculate average interval between beats
+            let totalInterval = 0;
+            for (let i = 1; i < beatHistory.length; i++) {
+                totalInterval += beatHistory[i] - beatHistory[i - 1];
+            }
+            const avgInterval = totalInterval / (beatHistory.length - 1);
+            
+            // Convert ms to BPM
+            const bpm = 60000 / avgInterval;
+            
+            // Only update if reasonable (40-200 BPM)
+            if (bpm >= 40 && bpm <= 200) {
+                // Smooth the BPM estimate
+                features.bpm = features.bpm * 0.9 + bpm * 0.1;
+            }
+        }
+
+        /* ============================================================
+           SECTION 5: SHAPE SYSTEM
+           ============================================================
+            
+           Shapes are the visual elements that dance on screen.
+           Each shape has properties that are driven by audio features:
+           - scale ← bass energy / RMS
+           - position ← seeded random walk nudged by spectral flux
+           - opacity ← treble energy
+           - fill ← onset/beat pulse
+           - outline width ← mid-band energy
+           - blend mode ← spectral centroid thresholds
+           - layer order ← bass/treble ratio
+            ============================================================ */
+
+        function createShape() {
+            // Pick a random enabled shape type
+            const enabledTypes = SHAPE_TYPES.filter(t => settings.enabledShapes[t]);
+            if (enabledTypes.length === 0) return null;
+            
+            const type = randomChoice(enabledTypes);
+            
+            // Random starting position
+            const x = randomRange(0, settings.outputWidth);
+            const y = randomRange(0, settings.outputHeight);
+            
+            // Random walk velocity (will be nudged by audio)
+            const vx = randomRange(-2, 2);
+            const vy = randomRange(-2, 2);
+            
+            return {
+                type: type,
+                x: x,
+                y: y,
+                vx: vx,
+                vy: vy,
+                scale: randomRange(10, 50),      // Size (0-200)
+                targetScale: 30,
+                opacity: randomRange(0.3, 1.0),  // Transparency (0-1)
+                rotation: randomRange(0, Math.PI * 2),
+                rotationSpeed: randomRange(-0.02, 0.02),
+                filled: prng() > 0.5,            // Filled or outline?
+                lineWidth: randomRange(1, 5),    // Outline thickness
+                color: settings.color,            // R/G/B/W
+                blendMode: 'normal',              // Canvas blend mode
+                layer: 0,                         // Z-order (draw order)
+                life: 1.0,                        // Lifespan (fades out)
+                maxLife: randomRange(3, 8),       // Seconds to live
+                age: 0,                           // Current age
+            };
+        }
+
+        function updateShape(shape, dt) {
+            // Age the shape
+            shape.age += dt;
+            
+            // Calculate life remaining (0-1)
+            shape.life = Math.max(0, 1 - shape.age / shape.maxLife);
+            
+            // === SCALE ← bass energy / RMS ===
+            // Bass makes shapes bigger
+            const bassInfluence = features.bass * settings.sensitivity;
+            const rmsInfluence = features.rms * settings.sensitivity * 2;
+            shape.targetScale = 20 + (bassInfluence * 150) + (rmsInfluence * 80);
+            shape.targetScale = Math.min(200, shape.targetScale);
+            
+            // Smoothly approach target scale
+            shape.scale += (shape.targetScale - shape.scale) * 0.1;
+            
+            // === POSITION ← random walk nudged by spectral flux ===
+            // Flux adds chaos to the movement
+            const fluxNudge = features.flux * settings.chaos * 50;
+            shape.vx += randomRange(-fluxNudge, fluxNudge) * dt;
+            shape.vy += randomRange(-fluxNudge, fluxNudge) * dt;
+            
+            // Apply chaos to velocity
+            shape.vx += randomRange(-1, 1) * settings.chaos * dt * 5;
+            shape.vy += randomRange(-1, 1) * settings.chaos * dt * 5;
+            
+            // Damping (friction)
+            shape.vx *= 0.98;
+            shape.vy *= 0.98;
+            
+            // Update position
+            shape.x += shape.vx;
+            shape.y += shape.vy;
+            
+            // Wrap around edges
+            if (shape.x < -100) shape.x = settings.outputWidth + 100;
+            if (shape.x > settings.outputWidth + 100) shape.x = -100;
+            if (shape.y < -100) shape.y = settings.outputHeight + 100;
+            if (shape.y > settings.outputHeight + 100) shape.y = -100;
+            
+            // === OPACITY ← treble energy ===
+            // Treble makes shapes more transparent (or opaque)
+            const trebleInfluence = features.treble * settings.sensitivity;
+            shape.opacity = Math.max(0.1, Math.min(1.0, 
+                0.3 + trebleInfluence * 0.7 * shape.life));
+            
+            // === FILL ← onset/beat pulse ===
+            // Beats toggle fill on/off
+            if (features.onset) {
+                shape.filled = !shape.filled;
+            }
+            
+            // === OUTLINE WIDTH ← mid-band energy ===
+            const midInfluence = features.mid * settings.sensitivity;
+            shape.lineWidth = 1 + midInfluence * 8;
+            
+            // === BLEND MODE ← spectral centroid thresholds ===
+            if (settings.blendMode === 'auto') {
+                // Low centroid (bass) = normal, High centroid (treble) = screen/add
+                if (features.centroid < 500) {
+                    shape.blendMode = 'normal';
+                } else if (features.centroid < 2000) {
+                    shape.blendMode = 'multiply';
+                } else if (features.centroid < 5000) {
+                    shape.blendMode = 'screen';
+                } else {
+                    shape.blendMode = 'lighter';  // 'add'
+                }
+            } else {
+                shape.blendMode = settings.blendMode;
+            }
+            
+            // === LAYER ORDER ← bass/treble ratio ===
+            // More bass = further back, more treble = further forward
+            const ratio = features.bass / (features.treble + 0.01);
+            shape.layer = Math.floor(ratio * 10);
+            
+            // === ROTATION ===
+            shape.rotation += shape.rotationSpeed;
+            
+            // Rotation speed influenced by flux
+            shape.rotationSpeed += randomRange(-0.001, 0.001) * features.flux * settings.chaos;
+            shape.rotationSpeed *= 0.99;
+            
+            // Update color from settings
+            shape.color = settings.color;
+        }
+
+        function spawnShapes(dt) {
+            // Spawn rate based on RMS and onset
+            let spawnCount = 0;
+            
+            // Base spawn rate from RMS
+            if (features.rms > 0.01) {
+                spawnCount += Math.floor(features.rms * settings.sensitivity * 3);
+            }
+            
+            // Bonus spawns on beats
+            if (features.onset) {
+                spawnCount += randomInt(2, 5);
+            }
+            
+            // Chaos increases spawn rate
+            spawnCount += Math.floor(settings.chaos * 2 * dt * 60);
+            
+            // Limit total shapes
+            for (let i = 0; i < spawnCount && shapes.length < MAX_SHAPES; i++) {
+                const shape = createShape();
+                if (shape) {
+                    shapes.push(shape);
+                }
+            }
+        }
+
+        /* ============================================================
+           SECTION 6: RENDERING
+           ============================================================
+            
+           Draw all shapes on the canvas using Canvas 2D API.
+           Each shape type has its own draw function.
+            ============================================================ */
+
+        function render() {
+            // Clear canvas with black background
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Sort shapes by layer (back to front)
+            const sortedShapes = [...shapes].sort((a, b) => a.layer - b.layer);
+            
+            // Draw each shape
+            for (const shape of sortedShapes) {
+                if (shape.life <= 0) continue;
+                
+                drawShape(shape);
+            }
+            
+            // Remove dead shapes
+            shapes = shapes.filter(s => s.life > 0);
+        }
+
+        function drawShape(shape) {
+            const color = COLORS[shape.color];
+            const alpha = shape.opacity * shape.life;
+            
+            // Set blend mode
+            ctx.globalCompositeOperation = shape.blendMode;
+            
+            // Set color with opacity
+            const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
+            ctx.strokeStyle = colorStr;
+            ctx.fillStyle = colorStr;
+            ctx.lineWidth = shape.lineWidth;
+            
+            // Save context state
+            ctx.save();
+            
+            // Move to shape position and rotate
+            ctx.translate(shape.x, shape.y);
+            ctx.rotate(shape.rotation);
+            
+            // Draw based on shape type
+            switch (shape.type) {
+                case 'circle':
+                    drawCircle(shape, colorStr);
+                    break;
+                case 'square':
+                    drawSquare(shape, colorStr);
+                    break;
+                case 'x':
+                    drawX(shape, colorStr);
+                    break;
+                case 'plus':
+                    drawPlus(shape, colorStr);
+                    break;
+                case 'bars':
+                    drawBars(shape, colorStr);
+                    break;
+                case 'lines':
+                    drawLines(shape, colorStr);
+                    break;
+            }
+            
+            // Restore context state
+            ctx.restore();
+        }
+
+        function drawCircle(shape, colorStr) {
+            ctx.beginPath();
+            ctx.arc(0, 0, shape.scale / 2, 0, Math.PI * 2);
+            if (shape.filled) {
+                ctx.fill();
+            } else {
+                ctx.stroke();
+            }
+        }
+
+        function drawSquare(shape, colorStr) {
+            const size = shape.scale / 2;
+            ctx.beginPath();
+            ctx.rect(-size, -size, size * 2, size * 2);
+            if (shape.filled) {
+                ctx.fill();
+            } else {
+                ctx.stroke();
+            }
+        }
+
+        function drawX(shape, colorStr) {
+            const size = shape.scale / 2;
+            ctx.beginPath();
+            ctx.moveTo(-size, -size);
+            ctx.lineTo(size, size);
+            ctx.moveTo(size, -size);
+            ctx.lineTo(-size, size);
+            ctx.stroke();
+        }
+
+        function drawPlus(shape, colorStr) {
+            const size = shape.scale / 2;
+            ctx.beginPath();
+            ctx.moveTo(-size, 0);
+            ctx.lineTo(size, 0);
+            ctx.moveTo(0, -size);
+            ctx.lineTo(0, size);
+            ctx.stroke();
+        }
+
+        function drawBars(shape, colorStr) {
+            // Draw 3 vertical bars of varying heights
+            const barWidth = shape.scale / 6;
+            const maxHeight = shape.scale;
+            
+            for (let i = -1; i <= 1; i++) {
+                const height = maxHeight * (0.3 + prng() * 0.7);
+                const x = i * barWidth * 1.5;
+                ctx.beginPath();
+                ctx.rect(x - barWidth / 2, -height / 2, barWidth, height);
+                if (shape.filled) {
+                    ctx.fill();
+                } else {
+                    ctx.stroke();
+                }
+            }
+        }
+
+        function drawLines(shape, colorStr) {
+            // Draw 3 horizontal lines
+            const width = shape.scale;
+            const spacing = shape.scale / 4;
+            
+            for (let i = -1; i <= 1; i++) {
+                const y = i * spacing;
+                ctx.beginPath();
+                ctx.moveTo(-width / 2, y);
+                ctx.lineTo(width / 2, y);
+                ctx.stroke();
+            }
+        }
+
+        /* ============================================================
+           SECTION 7: UI WIRING
+           ============================================================
+            
+           Connect all the buttons, sliders, and dropdowns to the code.
+            ============================================================ */
+
+        function initUI() {
+            // === Start/Stop Buttons ===
+            document.getElementById('btn-start').addEventListener('click', startAudio);
+            document.getElementById('btn-stop').addEventListener('click', stopAudio);
+            
+            // === Input Source Picker ===
+            const sourcePicker = document.getElementById('input-source');
+            sourcePicker.addEventListener('change', updateSourceUI);
+            
+            // === Device Picker ===
+            document.getElementById('device-picker').addEventListener('change', () => {
+                // Device change will be used on next start
+            });
+            
+            // === File Input ===
+            document.getElementById('file-input').addEventListener('change', (e) => {
+                if (e.target.files.length > 0) {
+                    const file = e.target.files[0];
+                    document.getElementById('source-hint').textContent = 
+                        `Selected: ${file.name}`;
+                }
+            });
+            
+            // === Sliders ===
+            setupSlider('sensitivity', 'sensitivity-value', (v) => {
+                settings.sensitivity = v;
+            });
+            setupSlider('chaos', 'chaos-value', (v) => {
+                settings.chaos = v;
+            });
+            setupSlider('smoothing', 'smoothing-value', (v) => {
+                settings.smoothing = v;
+                if (analyser) {
+                    analyser.smoothingTimeConstant = v;
+                }
+            });
+            
+            // === Seed Input ===
+            document.getElementById('seed-input').addEventListener('change', (e) => {
+                const seed = parseInt(e.target.value) || 12345;
+                initPRNG(seed);
+            });
+            
+            document.getElementById('btn-randomize').addEventListener('click', () => {
+                const seed = Math.floor(Math.random() * 999999) + 1;
+                document.getElementById('seed-input').value = seed;
+                initPRNG(seed);
+            });
+            
+            // === Output Size ===
+            document.getElementById('output-size').addEventListener('change', (e) => {
+                const [w, h] = e.target.value.split('x').map(Number);
+                settings.outputWidth = w;
+                settings.outputHeight = h;
+                resizeCanvas();
+            });
+            
+            // === Color Palette ===
+            document.querySelectorAll('.color-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    document.querySelectorAll('.color-btn').forEach(b => 
+                        b.classList.remove('active'));
+                    btn.classList.add('active');
+                    settings.color = btn.dataset.color;
+                });
+            });
+            
+            // === Blend Mode ===
+            document.getElementById('blend-mode').addEventListener('change', (e) => {
+                settings.blendMode = e.target.value;
+            });
+            
+            // === Shape Toggles ===
+            document.querySelectorAll('.shape-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    btn.classList.toggle('active');
+                    const shape = btn.dataset.shape;
+                    settings.enabledShapes[shape] = btn.classList.contains('active');
+                });
+            });
+            
+            // === Check tab audio support ===
+            checkTabAudioSupport();
+            
+            // === Initial canvas size ===
+            resizeCanvas();
+        }
+
+        // Helper: setup a slider with label update
+        function setupSlider(id, valueId, callback) {
+            const slider = document.getElementById(id);
+            const valueDisplay = document.getElementById(valueId);
+            
+            slider.addEventListener('input', () => {
+                const value = parseFloat(slider.value);
+                valueDisplay.textContent = value.toFixed(2);
+                callback(value);
+            });
+            
+            // Initialize
+            const initialValue = parseFloat(slider.value);
+            valueDisplay.textContent = initialValue.toFixed(2);
+            callback(initialValue);
+        }
+
+        // Update UI based on selected input source
+        function updateSourceUI() {
+            const source = document.getElementById('input-source').value;
+            const devicePicker = document.getElementById('device-picker');
+            const fileInput = document.getElementById('file-input');
+            const hint = document.getElementById('source-hint');
+            
+            // Hide all source-specific controls
+            devicePicker.style.display = 'none';
+            fileInput.style.display = 'none';
+            
+            if (source === 'mic') {
+                devicePicker.style.display = 'block';
+                hint.textContent = 'Select your microphone or audio device (e.g., BlackHole for system audio on Mac).';
+                enumerateDevices();
+            } else if (source === 'file') {
+                fileInput.style.display = 'block';
+                hint.textContent = 'Choose an audio file (MP3, WAV, OGG, etc.).';
+            } else if (source === 'tab') {
+                hint.innerHTML = 'Chrome only: After clicking Start, select a tab and CHECK "Share tab audio".';
+            }
+        }
+
+        // Check if tab audio is supported (Chrome only)
+        function checkTabAudioSupport() {
+            const tabOption = document.getElementById('tab-option');
+            // getDisplayMedia with audio is only in Chrome
+            const isChrome = /Chrome/.test(navigator.userAgent) && /Google Inc/.test(navigator.vendor);
+            if (!isChrome) {
+                tabOption.style.display = 'none';
+            }
+        }
+
+        // Resize canvas to match output settings
+        function resizeCanvas() {
+            canvas.width = settings.outputWidth;
+            canvas.height = settings.outputHeight;
+            
+            // Scale canvas display to fit container while maintaining aspect ratio
+            const container = document.getElementById('canvas-container');
+            const containerWidth = container.clientWidth;
+            const containerHeight = container.clientHeight;
+            
+            const scale = Math.min(
+                containerWidth / settings.outputWidth,
+                containerHeight / settings.outputHeight
+            );
+            
+            canvas.style.width = (settings.outputWidth * scale) + 'px';
+            canvas.style.height = (settings.outputHeight * scale) + 'px';
+        }
+
+        // Update UI state (buttons enabled/disabled, status text)
+        function updateUIState() {
+            const btnStart = document.getElementById('btn-start');
+            const btnStop = document.getElementById('btn-stop');
+            const statusDot = document.getElementById('status-dot');
+            const statusText = document.getElementById('status-text');
+            
+            if (isRunning) {
+                btnStart.disabled = true;
+                btnStop.disabled = false;
+                statusDot.classList.add('active');
+                statusText.textContent = 'Audio running';
+            } else {
+                btnStart.disabled = false;
+                btnStop.disabled = true;
+                statusDot.classList.remove('active');
+                statusText.textContent = 'Audio stopped';
+            }
+        }
+
+        // Update readout display
+        function updateReadout() {
+            document.getElementById('readout-rms').textContent = features.rms.toFixed(3);
+            document.getElementById('readout-bpm').textContent = 
+                features.bpm > 0 ? Math.round(features.bpm) : '--';
+            document.getElementById('readout-centroid').textContent = 
+                Math.round(features.centroid) + ' Hz';
+            document.getElementById('readout-bass').textContent = features.bass.toFixed(2);
+            document.getElementById('readout-mid').textContent = features.mid.toFixed(2);
+            document.getElementById('readout-treble').textContent = features.treble.toFixed(2);
+        }
+
+        // Main start audio function
+        async function startAudio() {
+            const source = document.getElementById('input-source').value;
+            
+            try {
+                // Initialize audio context (must be from user gesture)
+                await initAudio();
+                
+                let success = false;
+                
+                if (source === 'mic') {
+                    const deviceId = document.getElementById('device-picker').value;
+                    success = await startMicrophone(deviceId || undefined);
+                } else if (source === 'file') {
+                    const fileInput = document.getElementById('file-input');
+                    if (fileInput.files.length === 0) {
+                        alert('Please choose an audio file first.');
+                        return;
+                    }
+                    success = await startFile(fileInput.files[0]);
+                } else if (source === 'tab') {
+                    success = await startTabAudio();
+                }
+                
+                if (success) {
+                    isRunning = true;
+                    updateUIState();
+                }
+            } catch (err) {
+                console.error('Start audio error:', err);
+                alert('Failed to start audio:\n\n' + err.message);
+            }
+        }
+
+        /* ============================================================
+           SECTION 8: MAIN LOOP
+           ============================================================
+            
+           requestAnimationFrame calls this function ~60 times per second.
+           Each frame:
+           1. Analyze the audio
+           2. Spawn new shapes
+           3. Update existing shapes
+           4. Render everything
+           5. Update the readout display
+            ============================================================ */
+
+        let lastFrameTime = performance.now();
+
+        function mainLoop() {
+            const now = performance.now();
+            const dt = Math.min((now - lastFrameTime) / 1000, 0.1); // Cap at 100ms
+            lastFrameTime = now;
+            
+            if (isRunning && analyser) {
+                // Step 1: Analyze audio
+                analyzeAudio();
+                
+                // Step 2: Spawn new shapes based on audio
+                spawnShapes(dt);
+                
+                // Step 3: Update all shapes
+                for (const shape of shapes) {
+                    updateShape(shape, dt);
+                }
+            }
+            
+            // Step 4: Render (always, even when audio is stopped)
+            render();
+            
+            // Step 5: Update readout
+            updateReadout();
+            
+            // Request next frame
+            requestAnimationFrame(mainLoop);
+        }
+
+        /* ============================================================
+           INITIALIZATION
+           ============================================================ */
+
+        function init() {
+            // Initialize the PRNG with default seed
+            initPRNG(currentSeed);
+            
+            // Setup all UI event listeners
+            initUI();
+            
+            // Set initial source UI
+            updateSourceUI();
+            
+            // Handle window resize
+            window.addEventListener('resize', resizeCanvas);
+            
+            // Start the main loop
+            requestAnimationFrame(mainLoop);
+            
+            console.log('SOUNDVIZ initialized! Click Start Audio to begin.');
+        }
+
+        // Start everything when the page loads
+        init();
+    </script>
+</body>
+</html>
