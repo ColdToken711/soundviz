@@ -445,34 +445,6 @@
                     </div>
                     <input type="range" id="chaos" min="0" max="1" step="0.05" value="0.5">
                 </div>
-
-                <div class="slider-group">
-                    <div class="slider-label">
-                        <span>Shape size (%)</span>
-                        <span class="slider-value" id="shape-size-value">100.00</span>
-                    </div>
-                    <input type="range" id="shape-size" min="0" max="200" step="5" value="100">
-                    <div class="hint">100% uses a 500 px base size; 200% doubles it to 1000 px.</div>
-                </div>
-
-                <div class="slider-group">
-                    <div class="slider-label">
-                        <span>Line weight (px)</span>
-                        <span class="slider-value" id="line-weight-value">2.00</span>
-                    </div>
-                    <input type="range" id="line-weight" min="0" max="20" step="0.5" value="2">
-                </div>
-
-                <div class="slider-group">
-                    <div class="slider-label">
-                        <span>Strobe</span>
-                        <span class="slider-value" id="strobe-value">0.50</span>
-                    </div>
-                    <input type="range" id="strobe" min="0" max="1" step="0.05" value="0.5">
-                    <div class="hint">
-                        Full-screen flashes, capped at 3 per second. Set to 0 if you are sensitive to flashing lights.
-                    </div>
-                </div>
                 
                 <div class="slider-group">
                     <div class="slider-label">
@@ -529,7 +501,8 @@
                     <button class="shape-btn active" data-shape="lines">Lines</button>
                 </div>
                 <div class="hint">
-                    Fill, dotted outlines, opacity, and blend modes vary independently per shape.
+                    A 60×60 single-dot grid uses 64 frequency bands. Size, line weight,
+                    and strobe react independently; other shapes respawn every 0.8–2.4 seconds.
                 </div>
             </div>
 
@@ -642,15 +615,25 @@
 
         // Shape storage
         let shapes = [];               // Array of active shapes
-        const MAX_SHAPES = 200;        // Maximum shapes on screen
+        const MAX_SHAPES = 120;        // Maximum shapes on screen
 
-        // Strobe state. The interval limit keeps full-screen flashes at or
-        // below roughly 3 per second, even when beats arrive faster.
-        let strobeFlash = 0;           // Current flash strength, 0-1
-        let strobeLines = [];          // Full-canvas lines for the active flash
-        let strobeColor = 'W';         // Flash color from the R/G/B/W palette
-        let lastStrobeTime = -1000;
+        // Each shape has its own strobe state and cannot flash more than
+        // roughly 3 times per second. Reduced-motion systems disable it.
         const STROBE_MIN_INTERVAL = 350;
+        const REDUCED_MOTION = window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        // A responsive 60 x 60 grid of single dots, driven by 64 audio bands.
+        const GRID_SIZE = 60;
+        const FREQUENCY_BAND_COUNT = 64;
+        let gridDots = [];
+        let gridCellWidth = 0;
+        let gridCellHeight = 0;
+        let gridPrng = null;
+        const bandEnergies = new Float32Array(FREQUENCY_BAND_COUNT);
+        const bandFluxes = new Float32Array(FREQUENCY_BAND_COUNT);
+        const previousBandEnergies = new Float32Array(FREQUENCY_BAND_COUNT);
+        let bandBinRanges = [];
 
         // PRNG state (seeded random)
         let prng = null;               // The random number generator
@@ -660,9 +643,6 @@
         const settings = {
             sensitivity: 1.0,          // Multiplier for audio reactivity
             chaos: 0.5,                // Spawn randomness and variation
-            shapeSize: 100,            // Global shape size, 0-200% of 500 px
-            lineWeight: 2,             // Base stroke weight in pixels
-            strobe: 0.5,               // Full-screen flash intensity (0 = off)
             smoothing: 0.8,            // AnalyserNode smoothing
             color: 'B',                // Current color (R/G/B/W)
             outputWidth: 1920,         // Canvas width
@@ -686,15 +666,14 @@
         };
 
         // Shape types and automatic, per-type blend behavior
-        const SHAPE_TYPES = ['circle', 'square', 'x', 'plus', 'dots', 'lines'];
-        const BASE_SHAPE_SIZE = 500;  // 100% on the Shape size slider
+        const SHAPE_TYPES = ['circle', 'square', 'x', 'plus', 'lines'];
+        const BASE_SHAPE_SIZE = 500;  // A per-shape sizePercent of 100 = 500 px
         const BLEND_MODES = ['source-over', 'multiply', 'screen', 'lighter'];
         const TYPE_BLEND_BIAS = {
             circle: 0.00,
             square: 0.12,
             x: 0.25,
             plus: 0.37,
-            dots: 0.50,
             lines: 0.65
         };
 
@@ -722,6 +701,7 @@
         function initPRNG(seed) {
             currentSeed = seed;
             prng = mulberry32(seed);
+            if (gridDots.length > 0) buildGrid();
         }
 
         // Helper: random float between min and max
@@ -766,6 +746,7 @@
                 frequencyData = new Uint8Array(bufferLength);
                 timeData = new Uint8Array(bufferLength);
                 prevSpectrum = new Float32Array(bufferLength);
+                buildBandRanges();
                 
                 // SIGNAL CHAIN: source → analyser → monitorGain → speakers
                 //
@@ -967,9 +948,10 @@
             isRunning = false;
             activeInputLabel = '';
             silentStrikes = 0;
-            strobeFlash = 0;
-            strobeLines = [];
-            lastStrobeTime = -1000;
+            features.onset = false;
+            bandEnergies.fill(0);
+            bandFluxes.fill(0);
+            previousBandEnergies.fill(0);
             clearNoSignalWarning();
 
             // Reset monitor to silent (file playback may have raised it to 1).
@@ -1055,7 +1037,47 @@
            - Zero-crossing rate: how "noisy" the signal is
            - Onset detection: did a beat just happen?
            - BPM: estimated tempo
+           - 64 logarithmic frequency bands: energy and flux for the dot grid
             ============================================================ */
+
+        // Precompute 64 logarithmic frequency ranges, from 20 Hz upward.
+        function buildBandRanges() {
+            bandBinRanges = [];
+            if (!audioContext || !frequencyData) return;
+
+            const nyquist = audioContext.sampleRate / 2;
+            const minFrequency = 20;
+            const maxFrequency = Math.min(20000, nyquist);
+            const ratio = maxFrequency / minFrequency;
+            const binCount = frequencyData.length;
+
+            for (let band = 0; band < FREQUENCY_BAND_COUNT; band++) {
+                const startFrequency = minFrequency * Math.pow(ratio, band / FREQUENCY_BAND_COUNT);
+                const endFrequency = minFrequency * Math.pow(ratio, (band + 1) / FREQUENCY_BAND_COUNT);
+                const startBin = Math.max(0, Math.min(binCount - 1,
+                    Math.floor(startFrequency / nyquist * binCount)));
+                const endBin = Math.max(startBin + 1, Math.min(binCount,
+                    Math.ceil(endFrequency / nyquist * binCount)));
+                bandBinRanges.push([startBin, endBin]);
+            }
+        }
+
+        // Average each range and measure its positive energy change.
+        function calculateFrequencyBands() {
+            for (let band = 0; band < FREQUENCY_BAND_COUNT; band++) {
+                const range = bandBinRanges[band];
+                if (!range) continue;
+                const [startBin, endBin] = range;
+                let sum = 0;
+                for (let i = startBin; i < endBin; i++) {
+                    sum += frequencyData[i] / 255;
+                }
+                const energy = sum / (endBin - startBin);
+                bandFluxes[band] = Math.max(0, energy - previousBandEnergies[band]);
+                bandEnergies[band] = energy;
+                previousBandEnergies[band] = energy;
+            }
+        }
 
         function analyzeAudio() {
             if (!analyser) return;
@@ -1071,6 +1093,7 @@
             calculateBands();
             calculateCentroid();
             calculateFlux();
+            calculateFrequencyBands();
             calculateZCR();
             detectOnset();
             estimateBPM();
@@ -1221,37 +1244,37 @@
            SECTION 5: SHAPE SYSTEM
            ============================================================
             
-           Shapes have FIXED random positions and size multipliers chosen at
-           birth: they never move, rotate, or pulse with the audio. The global
-           Shape size slider scales the 500 px base from 0-200%. Audio drives:
+           Shapes keep a fixed random position for a short 0.8-2.4 second
+           lifetime, then respawn elsewhere. They never rotate. Every shape
+           has independent sound-driven state:
+           - size       ← own band/gain, 0-200%; 100% = a 500 px base
            - opacity    ← treble/RMS, quantized independently to 0, 0.5, or 1
            - fill       ← each shape's own spectrum bin and random thresholds
-           - line width ← Line weight slider + mid energy + flux spikes
+           - line width ← own base/gain + local mids and flux
+           - strobe     ← own spectrum region, threshold, delay, and lockout
            - blend mode ← music + a different fixed bias for each shape type
            - layer order← bass/treble ratio
-           - dots       ← fixed positions; count/radius react to live spectrum
-           - dotted     ← independent per-shape outlines, boosted by ZCR
            - lines      ← full-canvas horizontal/vertical grid; counts from
                            treble/mid energy
-           - strobe     ← onset + RMS/bass/flux trigger full-screen flashes
-                           and full-canvas line bursts (maximum 3 per second)
+           - dot grid   ← 60 x 60 single dots on any canvas size; 64 logarithmic
+                           frequency bands drive size/opacity/fill/weight/blend,
+                           and band flux triggers individual dot strobes
            - shape type ← noisy/bright sound favors angular shapes
-                           (X, +, lines); tonal sound favors circle/square/dots
+                           (X, +, lines); tonal sound favors circle/square
            - spawn rate ← RMS + bass + flux + chaos + onset bursts
             ============================================================ */
 
         // Pick a shape type, biased by the current sound character.
         // Noisy (high zero-crossing rate) or bright (high centroid) sound
         // favors ANGULAR shapes (X, +, lines); tonal/dark sound favors
-        // SOFT shapes (circle, square, dots). Only enabled types are considered.
+        // SOFT shapes (circle, square). Only enabled types are considered.
         function pickShapeType() {
             const enabled = SHAPE_TYPES.filter(t => settings.enabledShapes[t]);
             if (enabled.length === 0) return null;
 
             const angular = enabled.filter(t =>
                 t === 'x' || t === 'plus' || t === 'lines');
-            const soft = enabled.filter(t =>
-                t === 'circle' || t === 'square' || t === 'dots');
+            const soft = enabled.filter(t => t === 'circle' || t === 'square');
 
             // Bias 0..1: how much the current sound favors angular shapes
             const bias = Math.min(1, features.zcr * 3 + features.centroid / 8000);
@@ -1265,52 +1288,46 @@
             const type = pickShapeType();
             if (!type) return null;
 
-            // Fixed seeded position: shapes never move after creation.
+            // Fixed seeded position for this shape's short lifetime.
             const x = randomRange(0, settings.outputWidth);
             const y = randomRange(0, settings.outputHeight);
-
-            // Fixed random size multiplier. At 100% global size, a shape with
-            // sizePercent=100 is exactly 500 x 500 px before its shape geometry.
-            const sizePercent = randomRange(10, 100);
-
-            // Dots keep fixed relative positions; only their count/radius react.
-            const dotOffsets = [];
-            if (type === 'dots') {
-                for (let i = 0; i < 12; i++) {
-                    dotOffsets.push({
-                        x: randomRange(-0.45, 0.45),
-                        y: randomRange(-0.45, 0.45),
-                        radius: randomRange(0.025, 0.09),
-                        threshold: prng()
-                    });
-                }
-            }
-            const dottedBase = prng() < 0.3;
+            const sizePercent = randomRange(10, 60);
+            const lineBase = randomRange(0.5, 3);
 
             return {
                 type: type,
                 x: x,
                 y: y,
                 sizePercent: sizePercent,
-                scale: BASE_SHAPE_SIZE * (sizePercent / 100) * (settings.shapeSize / 100),
+                sizeBase: randomRange(20, 80),
+                sizeGain: randomRange(60, 160),
+                sizeBand: randomChoice(['bass', 'mid', 'treble', 'spectrum']),
+                sizeOffset: randomInt(0, 64),
+                scale: BASE_SHAPE_SIZE * (sizePercent / 100),
                 opacity: randomChoice([0, 0.5, 1]),
                 opacityBias: prng(),
                 filled: prng() > 0.5,
                 fillThreshold: randomRange(0.15, 0.85),
                 bassFillThreshold: randomRange(0.25, 0.95),
-                dottedBase: dottedBase,
-                dotted: dottedBase,
-                dotThreshold: randomRange(0.08, 0.3),
-                lineWidth: settings.lineWeight,
+                lineWidth: lineBase,
+                lineBase: lineBase,
+                lineGain: randomRange(4, 14),
+                lineOffset: randomInt(0, 64),
+                strobeLevel: 0,
+                strobeThreshold: randomRange(0.25, 0.85),
+                strobeOffset: randomInt(0, 128),
+                strobeHold: randomRange(70, 140),
+                strobeDelay: randomRange(0, 250),
+                strobeUntil: 0,
+                strobeNext: 0,
                 color: settings.color,
                 blendMode: randomChoice(BLEND_MODES),
                 blendOffset: prng(),
                 layer: 0,
-                life: 1.0,                        // Lifespan only; no opacity fade
-                maxLife: randomRange(3, 8),
+                life: 1.0,
+                maxLife: randomRange(0.8, 2.4),
                 age: 0,
-                spectrumOffset: randomInt(0, 512),
-                dotOffsets: dotOffsets
+                spectrumOffset: randomInt(0, 512)
             };
         }
 
@@ -1342,12 +1359,58 @@
             shape.blendMode = BLEND_MODES[index];
         }
 
-        function updateShape(shape, dt) {
+        // Strobe belongs to each shape, not to a global slider or overlay.
+        // Levels remain discrete (0, 0.5, 1), with a per-shape safety lockout.
+        function updateShapeStrobe(shape, now, allowTrigger) {
+            if (REDUCED_MOTION) {
+                shape.strobeLevel = 0;
+                return;
+            }
+
+            if (shape.strobeLevel > 0) {
+                if (now < shape.strobeUntil) {
+                    shape.strobeLevel = 1;
+                    return;
+                }
+                if (now < shape.strobeUntil + 70) {
+                    shape.strobeLevel = 0.5;
+                    return;
+                }
+                shape.strobeLevel = 0;
+            }
+
+            if (!allowTrigger || !features.onset || now < shape.strobeNext) return;
+            const localLevel = Math.max(
+                getSpectrumLevel(shape, shape.strobeOffset),
+                features.flux * settings.sensitivity * 4 * shape.opacityBias
+            );
+            if (localLevel <= shape.strobeThreshold) return;
+
+            shape.strobeLevel = 1;
+            shape.strobeUntil = now + shape.strobeHold;
+            shape.strobeNext = now + STROBE_MIN_INTERVAL + shape.strobeDelay;
+        }
+
+        // Aging continues even after audio stops, so shapes cannot remain
+        // frozen in the same position forever.
+        function ageShape(shape, dt, now, allowStrobe) {
             shape.age += dt;
             shape.life = Math.max(0, 1 - shape.age / shape.maxLife);
+            updateShapeStrobe(shape, now, allowStrobe);
+        }
 
-            // Position and sizePercent never change here. drawShape applies
-            // the global Shape size slider without introducing audio pulsing.
+        function updateShape(shape, dt) {
+            ageShape(shape, dt, performance.now(), true);
+
+            // Each shape follows its own band and gain. sizePercent=100 is
+            // always a 500 px base; the allowed range is 0-200 (0-1000 px).
+            const bandLevel = shape.sizeBand === 'spectrum'
+                ? getSpectrumLevel(shape, shape.sizeOffset)
+                : features[shape.sizeBand];
+            const sizeDrive = Math.max(0, bandLevel * settings.sensitivity);
+            const targetSize = Math.max(0, Math.min(200,
+                shape.sizeBase + sizeDrive * shape.sizeGain));
+            shape.sizePercent += (targetSize - shape.sizePercent) * Math.min(1, dt * 8);
 
             // Discrete opacity, with a fixed per-shape bias. No life fade and
             // no continuous opacity values are used.
@@ -1370,14 +1433,15 @@
                 shape.filled = true;
             }
 
-            // Dotted outlines are independent; noise can activate more of them.
-            shape.dotted = shape.dottedBase ||
-                features.zcr * settings.sensitivity > shape.dotThreshold;
-
-            const midInfluence = features.mid * settings.sensitivity;
-            const fluxSpike = Math.min(6, features.flux * settings.sensitivity * 40);
-            shape.lineWidth = Math.max(0,
-                settings.lineWeight * (1 + midInfluence * 2) + fluxSpike);
+            // Line weight is also local: base + spectrum/mids + flux, capped.
+            const lineLevel = Math.max(
+                getSpectrumLevel(shape, shape.lineOffset),
+                features.mid * settings.sensitivity * shape.opacityBias
+            );
+            const fluxLevel = Math.min(1, features.flux * settings.sensitivity * 4);
+            shape.lineWidth = Math.max(0, Math.min(20,
+                shape.lineBase + lineLevel * shape.lineGain +
+                fluxLevel * shape.lineGain * 0.25));
 
             updateShapeBlend(shape);
 
@@ -1394,8 +1458,8 @@
 
         function spawnShapes(dt) {
             // Calculate spawn RATE (shapes per second), not a per-frame count.
-            // Baseline of 3/sec so there is always some visual activity.
-            let rate = 3;
+            // Baseline of 6/sec: short-lived shapes regularly refresh positions.
+            let rate = 6;
             rate += features.rms * settings.sensitivity * 60;   // louder = more shapes
             rate += settings.chaos * 15;                         // chaos = more shapes
             rate += features.bass * settings.sensitivity * 20;   // bass = more shapes
@@ -1417,42 +1481,6 @@
                 if (shape) {
                     shapes.push(shape);
                 }
-            }
-        }
-
-        // Trigger and decay full-screen strobe flashes. Onsets start a flash
-        // only when RMS/bass/flux win the seeded probability roll. The time
-        // gate is a hard safety cap: faster music cannot create faster flashes.
-        function updateStrobe(now, dt) {
-            strobeFlash = Math.max(0, strobeFlash - dt * 4.5);
-            if (strobeFlash === 0 && strobeLines.length > 0) {
-                strobeLines = [];
-            }
-
-            if (settings.strobe <= 0 || !features.onset) return;
-            if (now - lastStrobeTime < STROBE_MIN_INTERVAL) return;
-
-            const energy = Math.min(1,
-                features.rms * settings.sensitivity * 6 +
-                features.bass * settings.sensitivity * 0.5 +
-                features.flux * settings.sensitivity * 4);
-            const chance = settings.strobe * (0.3 + energy * 0.7);
-            if (prng() > chance) return;
-
-            lastStrobeTime = now;
-            strobeFlash = 0.45 + settings.strobe * 0.55;
-            strobeColor = prng() < 0.22 ? 'W' : settings.color;
-            strobeLines = [
-                { vertical: false, position: prng() },
-                { vertical: true, position: prng() }
-            ];
-
-            // Higher intensity adds a second horizontal/vertical pair.
-            if (settings.strobe > 0.65) {
-                strobeLines.push(
-                    { vertical: false, position: prng() },
-                    { vertical: true, position: prng() }
-                );
             }
         }
 
@@ -1482,50 +1510,21 @@
             ctx.globalCompositeOperation = 'source-over';
             ctx.clearRect(0, 0, shapeCanvas.width, shapeCanvas.height);
 
+            // The responsive single-dot grid sits behind the other shapes.
+            drawGridDots();
+
             const sortedShapes = [...shapes].sort((a, b) => a.layer - b.layer);
             for (const shape of sortedShapes) {
                 if (shape.life <= 0) continue;
                 drawShape(shape);
             }
 
-            // Composite the finished shape layer over black, then add strobe.
+            // Composite the finished shape layer over black.
             ctx = mainCtx;
             ctx.globalCompositeOperation = 'source-over';
             ctx.drawImage(shapeCanvas, 0, 0);
-            drawStrobeOverlay();
 
             shapes = shapes.filter(s => s.life > 0);
-        }
-
-        function drawStrobeOverlay() {
-            if (strobeFlash <= 0 || settings.strobe <= 0) return;
-
-            const color = COLORS[strobeColor];
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-
-            // A low-alpha color wash flashes the whole canvas without
-            // completely hiding the shapes underneath.
-            ctx.fillStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${0.16 * strobeFlash * settings.strobe})`;
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-            // Every strobe line spans the full canvas width or height.
-            ctx.strokeStyle = `rgba(${color.r}, ${color.g}, ${color.b}, ${0.8 * strobeFlash})`;
-            ctx.lineWidth = 1 + strobeFlash * 4;
-            ctx.beginPath();
-            for (const line of strobeLines) {
-                if (line.vertical) {
-                    const x = line.position * canvas.width;
-                    ctx.moveTo(x, 0);
-                    ctx.lineTo(x, canvas.height);
-                } else {
-                    const y = line.position * canvas.height;
-                    ctx.moveTo(0, y);
-                    ctx.lineTo(canvas.width, y);
-                }
-            }
-            ctx.stroke();
-            ctx.restore();
         }
 
         // Draw a pulsing circle and hint text when audio is not running
@@ -1557,34 +1556,25 @@
         }
 
         function drawShape(shape) {
-            // The slider changes existing shapes immediately; sizePercent and
-            // position remain fixed. 100% global + 100% shape = 500 px base.
-            shape.scale = BASE_SHAPE_SIZE * (shape.sizePercent / 100) *
-                (settings.shapeSize / 100);
-            if (shape.opacity === 0 || shape.scale <= 0) return;
+            // Size is sound-driven per shape; 100% always means a 500 px base.
+            shape.scale = BASE_SHAPE_SIZE * (shape.sizePercent / 100);
+
+            // Individual strobe may raise this shape to half/full opacity,
+            // but the result still uses only 0, 0.5, or 1.
+            const alpha = getEffectiveOpacity(shape);
+            if (alpha === 0 || shape.scale <= 0) return;
 
             const color = COLORS[shape.color];
-            const alpha = shape.opacity;  // Exactly 0, 0.5, or 1; never faded
             const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
 
             ctx.save();
-            ctx.globalCompositeOperation = shape.blendMode;
+            ctx.globalCompositeOperation = shape.strobeLevel > 0 ? 'lighter' : shape.blendMode;
             ctx.strokeStyle = colorStr;
             ctx.fillStyle = colorStr;
 
-            const strobeWidth = shape.type === 'lines' ? 1.5 : 0.35;
-            ctx.lineWidth = shape.lineWidth * (1 + strobeFlash * strobeWidth);
+            const strobeWidth = shape.type === 'lines' ? 1.5 : 0.75;
+            ctx.lineWidth = shape.lineWidth * (1 + shape.strobeLevel * strobeWidth);
             ctx.translate(shape.x, shape.y);
-
-            // Round caps + a zero-length dash create true dotted outlines.
-            // Each shape decides independently; lines are always stroked.
-            ctx.lineCap = shape.dotted ? 'round' : 'butt';
-            if (shape.dotted && (!shape.filled || shape.type === 'lines')) {
-                const gap = Math.max(4, shape.lineWidth * 3 + 2);
-                ctx.setLineDash([0.01, gap]);
-            } else {
-                ctx.setLineDash([]);
-            }
 
             switch (shape.type) {
                 case 'circle':
@@ -1598,9 +1588,6 @@
                     break;
                 case 'plus':
                     drawPlus(shape);
-                    break;
-                case 'dots':
-                    drawDots(shape);
                     break;
                 case 'lines':
                     drawLines(shape);
@@ -1688,33 +1675,124 @@
             }
         }
 
-        function drawDots(shape) {
-            if (shape.dotOffsets.length === 0) return;
+        // Build one single dot per cell of a responsive 60 x 60 grid.
+        function buildGrid() {
+            gridCellWidth = canvas.width / GRID_SIZE;
+            gridCellHeight = canvas.height / GRID_SIZE;
+            gridPrng = mulberry32((currentSeed ^ 0x9e3779b9) >>> 0);
+            gridDots = [];
 
-            // More mid/treble/RMS energy reveals more of the fixed dot cluster.
-            const energy = Math.min(1,
-                (features.mid * 0.6 + features.treble * 0.8 + features.rms * 0.5) *
-                settings.sensitivity);
-            const count = Math.min(shape.dotOffsets.length,
-                1 + Math.floor(energy * shape.dotOffsets.length));
+            let index = 0;
+            for (let row = 0; row < GRID_SIZE; row++) {
+                for (let col = 0; col < GRID_SIZE; col++) {
+                    const band = Math.min(FREQUENCY_BAND_COUNT - 1,
+                        Math.floor(index * FREQUENCY_BAND_COUNT / (GRID_SIZE * GRID_SIZE)));
+                    gridDots.push({
+                        x: (col + 0.5) * gridCellWidth,
+                        y: (row + 0.5) * gridCellHeight,
+                        band: band,
+                        phase: gridPrng(),
+                        gain: 0.5 + gridPrng() * 1.5,
+                        threshold: gridPrng(),
+                        strobeThreshold: 0.08 + gridPrng() * 0.35,
+                        strobeHold: 70 + gridPrng() * 70,
+                        strobeDelay: gridPrng() * 250,
+                        radius: 0,
+                        opacity: 0,
+                        filled: false,
+                        lineWidth: 1,
+                        blendMode: 'source-over',
+                        strobeLevel: 0,
+                        strobeUntil: 0,
+                        strobeNext: 0
+                    });
+                    index++;
+                }
+            }
+        }
 
-            for (let i = 0; i < count; i++) {
-                const dot = shape.dotOffsets[i];
-                const spectrum = getSpectrumLevel(shape, i * 8);
-                const level = isRunning ? spectrum : 1 - dot.threshold;
-                const radius = Math.max(1,
-                    shape.scale * dot.radius * (0.35 + level * 1.4));
-                const x = dot.x * shape.scale;
-                const y = dot.y * shape.scale;
+        function getEffectiveOpacity(item) {
+            if (item.strobeLevel === 1) return 1;
+            if (item.strobeLevel === 0.5) return Math.max(item.opacity, 0.5);
+            return item.opacity;
+        }
 
+        // Each dot listens to its assigned frequency band. Energy controls
+        // size/opacity/fill/weight/blend; band flux triggers individual strobes.
+        function updateGridDots(dt, now) {
+            if (!settings.enabledShapes.dots) return;
+            const audioActive = isRunning && analyser;
+            const maxRadius = Math.max(0.5, Math.min(gridCellWidth, gridCellHeight) * 0.45);
+
+            for (const dot of gridDots) {
+                const energy = audioActive
+                    ? Math.min(1, bandEnergies[dot.band] * settings.sensitivity)
+                    : 0;
+                const flux = audioActive
+                    ? Math.min(1, bandFluxes[dot.band] * settings.sensitivity * 4)
+                    : 0;
+                const targetRadius = audioActive
+                    ? Math.min(maxRadius, maxRadius * (0.05 + energy * dot.gain * 0.75))
+                    : 0;
+                dot.radius += (targetRadius - dot.radius) * Math.min(1, dt * 12);
+                dot.opacity = audioActive
+                    ? quantizeOpacity(0.05 + energy * 1.2 + flux * 1.5 +
+                        (dot.phase - 0.5) * 0.6)
+                    : 0;
+                dot.filled = energy > dot.threshold || flux > dot.threshold * 0.5;
+                dot.lineWidth = Math.min(8,
+                    0.5 + energy * (1 + dot.gain) + flux * (2 + dot.gain * 2));
+
+                const blendPosition = Math.min(0.999,
+                    (dot.band / (FREQUENCY_BAND_COUNT - 1)) * 0.65 +
+                    energy * 0.25 + dot.phase * 0.1);
+                dot.blendMode = BLEND_MODES[Math.floor(blendPosition * BLEND_MODES.length)];
+
+                if (REDUCED_MOTION) {
+                    dot.strobeLevel = 0;
+                    continue;
+                }
+                if (dot.strobeLevel > 0) {
+                    if (now < dot.strobeUntil) {
+                        dot.strobeLevel = 1;
+                    } else if (now < dot.strobeUntil + 70) {
+                        dot.strobeLevel = 0.5;
+                    } else {
+                        dot.strobeLevel = 0;
+                    }
+                }
+                if (audioActive && features.onset && dot.strobeLevel === 0 &&
+                    now >= dot.strobeNext && flux > dot.strobeThreshold && dot.phase < flux) {
+                    dot.strobeLevel = 1;
+                    dot.strobeUntil = now + dot.strobeHold;
+                    dot.strobeNext = now + STROBE_MIN_INTERVAL + dot.strobeDelay;
+                }
+            }
+        }
+
+        function drawGridDots() {
+            if (!settings.enabledShapes.dots || gridDots.length === 0) return;
+            const color = COLORS[settings.color];
+            ctx.save();
+
+            for (const dot of gridDots) {
+                const alpha = getEffectiveOpacity(dot);
+                if (alpha === 0 || dot.radius <= 0.01) continue;
+                const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, ${alpha})`;
+                ctx.globalCompositeOperation = dot.strobeLevel > 0 ? 'lighter' : dot.blendMode;
+                ctx.fillStyle = colorStr;
+                ctx.strokeStyle = colorStr;
+                ctx.lineWidth = dot.lineWidth * (1 + dot.strobeLevel);
                 ctx.beginPath();
-                ctx.arc(x, y, radius, 0, Math.PI * 2);
-                if (shape.filled || level > dot.threshold) {
+                ctx.arc(dot.x, dot.y, dot.radius, 0, Math.PI * 2);
+                if (dot.filled || dot.strobeLevel > 0) {
                     ctx.fill();
                 } else {
                     ctx.stroke();
                 }
             }
+
+            ctx.restore();
         }
 
         function drawLines(shape) {
@@ -1800,25 +1878,6 @@
             });
             setupSlider('chaos', 'chaos-value', (v) => {
                 settings.chaos = v;
-            });
-            setupSlider('shape-size', 'shape-size-value', (v) => {
-                settings.shapeSize = v;
-            });
-            setupSlider('line-weight', 'line-weight-value', (v) => {
-                settings.lineWeight = v;
-            });
-            // Respect the operating system's reduced-motion preference by
-            // defaulting full-screen strobe effects to off.
-            if (window.matchMedia &&
-                window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-                document.getElementById('strobe').value = '0';
-            }
-            setupSlider('strobe', 'strobe-value', (v) => {
-                settings.strobe = v;
-                if (v === 0) {
-                    strobeFlash = 0;
-                    strobeLines = [];
-                }
             });
             setupSlider('smoothing', 'smoothing-value', (v) => {
                 settings.smoothing = v;
@@ -1939,6 +1998,7 @@
             canvas.height = settings.outputHeight;
             shapeCanvas.width = settings.outputWidth;
             shapeCanvas.height = settings.outputHeight;
+            buildGrid();
             
             // Scale canvas display to fit container while maintaining aspect ratio
             const container = document.getElementById('canvas-container');
@@ -2078,9 +2138,7 @@
                 if (success) {
                     isRunning = true;
                     silentStrikes = 0;
-                    strobeFlash = 0;
-                    strobeLines = [];
-                    lastStrobeTime = -1000;
+                    previousBandEnergies.fill(0);
                     console.log('[SOUNDVIZ] Audio started. Source:', source,
                         '| input:', activeInputLabel,
                         '| AudioContext state:', audioContext.state,
@@ -2108,12 +2166,10 @@
             
            requestAnimationFrame calls this function ~60 times per second.
            Each frame:
-           1. Analyze the audio
-           2. Trigger/decay strobe flashes
-           3. Spawn new shapes
-           4. Update existing shapes
-           5. Render everything
-           6. Update the readout display
+           1. Analyze audio when running
+           2. Spawn/update shapes when running; age them when stopped
+           3. Render everything
+           4. Update the readout display
             ============================================================ */
 
         let lastFrameTime = performance.now();
@@ -2129,13 +2185,10 @@
                 // Step 1: Analyze audio
                 analyzeAudio();
 
-                // Step 2: Trigger/decay full-screen strobe flashes
-                updateStrobe(now, dt);
-
-                // Step 3: Spawn new shapes based on audio
+                // Step 2: Spawn new shapes based on audio
                 spawnShapes(dt);
 
-                // Step 4: Update all shapes
+                // Update each shape with its own sound response
                 for (const shape of shapes) {
                     updateShape(shape, dt);
                 }
@@ -2159,12 +2212,20 @@
                         clearNoSignalWarning();
                     }
                 }
+            } else {
+                // No new audio response, but existing shapes still age out.
+                for (const shape of shapes) {
+                    ageShape(shape, dt, now, false);
+                }
             }
-            
-            // Step 5: Render (always, even when audio is stopped)
+
+            // Grid dots update in both running and stopped states.
+            updateGridDots(dt, now);
+
+            // Step 3: Render (always, even when audio is stopped)
             render();
 
-            // Step 6: Update readout
+            // Step 4: Update readout
             updateReadout();
             
             // Request next frame
