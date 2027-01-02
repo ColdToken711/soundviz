@@ -398,6 +398,16 @@
             margin-bottom: 6px;
         }
 
+        .text-controls input[type="color"] {
+            width: 100%;
+            height: 34px;
+            padding: 2px;
+            background: #1a1a1a;
+            border: 1px solid #3a3a3a;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
         .text-controls .beat-random {
             margin-bottom: 6px;
         }
@@ -786,7 +796,7 @@
                     <button class="shape-btn active" data-shape="lines">Lines</button>
                 </div>
                 <div class="hint">
-                    Dots form a 60×60 grid; volume lights dots radially outward from grid dot (30,30).
+                    Dots form a 60×60 grid around dot (30,30); 64 shuffled angular frequency slices make the volume edge irregular.
                     Other shapes use fixed random sizes from 1–200 and respawn every 0.8–2.4 seconds.
                 </div>
             </div>
@@ -795,6 +805,8 @@
             <div class="section text-controls" data-layout="switch">
                 <div class="section-title">Text Overlay</div>
                 <input type="text" id="text-input" data-text-role="input" maxlength="100" placeholder="Enter text" aria-label="Text to display">
+                <div class="slider-label"><label for="text-color">Text color (independent)</label></div>
+                <input type="color" id="text-color" data-text-role="color" value="#4444ff" aria-label="Independent text color">
                 <select id="text-font" data-text-role="font" aria-label="Text font">
                     <option value="Arial">Arial</option>
                 </select>
@@ -803,7 +815,7 @@
                     <option value="static">Static</option>
                     <option value="beat">Beatmatched</option>
                     <option value="slowzoom">Slow Zoom (100–110%, 30/min)</option>
-                    <option value="feed">Feed (left to right)</option>
+                    <option value="feed">Feed (right to left)</option>
                     <option value="3d">3D (rotate around Y)</option>
                 </select>
                 <select id="text-blend-mode" data-text-role="blend" aria-label="Text blend mode">
@@ -817,7 +829,7 @@
                     <button id="btn-send-text" class="primary text-send" data-layout="switch">Send</button>
                     <button id="btn-clear-text" class="text-clear">Clear</button>
                 </div>
-                <div class="hint">Animations continue until Clear. Beatmatched changes fill, scale, position, and opacity in discrete steps.</div>
+                <div class="hint">Text color is independent of shape color, and text renders on the top layer. Animations continue until Clear. Beatmatched changes fill, scale, position, and opacity in discrete steps.</div>
             </div>
 
             <!-- Readout Display -->
@@ -986,6 +998,8 @@
                 <div class="text-controls mixer-text-controls" data-layout="mixer">
                     <div class="section-title">Text Overlay (Master)</div>
                     <input type="text" id="mixer-text-input" data-text-role="input" maxlength="100" placeholder="Enter text" aria-label="Mixer text to display">
+                    <div class="slider-label"><label for="mixer-text-color">Text color (independent)</label></div>
+                    <input type="color" id="mixer-text-color" data-text-role="color" value="#4444ff" aria-label="Independent Mixer text color">
                     <select id="mixer-text-font" data-text-role="font" aria-label="Mixer text font">
                         <option value="Arial">Arial</option>
                     </select>
@@ -994,7 +1008,7 @@
                         <option value="static">Static</option>
                         <option value="beat">Beatmatched</option>
                         <option value="slowzoom">Slow Zoom (100–110%, 30/min)</option>
-                        <option value="feed">Feed (left to right)</option>
+                        <option value="feed">Feed (right to left)</option>
                         <option value="3d">3D (rotate around Y)</option>
                     </select>
                     <select id="mixer-text-blend-mode" data-text-role="blend" aria-label="Mixer text blend mode">
@@ -1160,6 +1174,7 @@
         const COMPOSITE_BLEND_MODES = ['source-over', 'multiply', 'screen', 'lighter', 'difference'];
         const textControlState = {
             input: '',
+            color: '#4444ff',
             font: 'Arial',
             effect: 'static',
             blendMode: 'source-over'
@@ -1786,10 +1801,10 @@
            - layer order← bass/treble ratio
            - lines      ← full-canvas horizontal/vertical grid; counts from
                            treble/mid energy
-           - dot grid   ← 60 columns x 60 rows on any canvas size; dot (30,30)
-                           is the origin and RMS volume sets the illuminated
-                           radius. 64 logarithmic bands shape each lit dot, and
-                           band flux triggers individual dot strobes
+           - dot grid   ← 60 columns x 60 rows on any canvas size; 64 shuffled
+                           angular slices surround dot (30,30). RMS sets the base
+                           radius while per-slice energy/flux makes the edge
+                           irregular; band flux also triggers individual strobes
            - shape type ← noisy/bright sound favors angular shapes
                            (X, +, lines); tonal sound favors circle/square
            - spawn rate ← RMS + bass + flux + chaos + onset bursts
@@ -2012,7 +2027,7 @@
            Each shape type has its own draw function.
             ============================================================ */
 
-        function render(suppressText = false, transparentBackground = false) {
+        function render(transparentBackground = false) {
             // Main canvas: black for Layout switch, transparent for Mixer layers.
             ctx = mainCtx;
             ctx.globalCompositeOperation = 'source-over';
@@ -2026,7 +2041,6 @@
 
             if (!isRunning && shapes.length === 0) {
                 drawIdleHint();
-                if (!suppressText) renderTextOverlay(performance.now());
                 return;
             }
 
@@ -2050,7 +2064,6 @@
             ctx.globalCompositeOperation = 'source-over';
             ctx.globalAlpha = 1;
             ctx.drawImage(shapeCanvas, 0, 0);
-            if (!suppressText) renderTextOverlay(performance.now());
 
             shapes = shapes.filter(s => s.life > 0);
         }
@@ -2204,12 +2217,26 @@
             }
         }
 
-        // Build a 60×60 Cartesian grid. Dot (30,30) is the radial origin;
-        // low frequency bands are near it and higher bands move outward.
+        // Build a 60×60 Cartesian grid around dot (30,30). The circle around
+        // that dot is divided into 64 angular slices, with a seeded shuffled
+        // one-to-one mapping between slices and frequency bands.
         function buildGrid() {
             radialVolume = 0;
             gridPrng = mulberry32((currentSeed ^ 0x9e3779b9) >>> 0);
             gridDots = [];
+
+            // Use a separate PRNG so slice assignment does not change the
+            // established per-dot random sequence. Every band appears once.
+            const slicePrng = mulberry32((currentSeed ^ 0x85ebca6b) >>> 0);
+            const bandBySlice = Array.from(
+                { length: FREQUENCY_BAND_COUNT }, (_, band) => band);
+            for (let slice = bandBySlice.length - 1; slice > 0; slice--) {
+                const other = Math.floor(slicePrng() * (slice + 1));
+                [bandBySlice[slice], bandBySlice[other]] =
+                    [bandBySlice[other], bandBySlice[slice]];
+            }
+            const sliceGains = Array.from({ length: FREQUENCY_BAND_COUNT },
+                () => 0.75 + slicePrng() * 0.5);
 
             const spacingX = canvas.width / GRID_COLUMNS;
             const spacingY = canvas.height / GRID_ROWS;
@@ -2225,14 +2252,23 @@
                     const dy = y - centerY;
                     const distanceSquared = dx * dx + dy * dy;
                     maxDistanceSquared = Math.max(maxDistanceSquared, distanceSquared);
+                    // Zero degrees points upward; slices proceed clockwise.
+                    const angle = distanceSquared === 0 ? 0
+                        : (Math.atan2(dy, dx) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2);
+                    const slice = Math.min(FREQUENCY_BAND_COUNT - 1,
+                        Math.floor(angle / (Math.PI * 2) * FREQUENCY_BAND_COUNT));
                     gridDots.push({
                         gridX: column,
                         gridY: row,
                         x: x,
                         y: y,
+                        angle: angle,
+                        slice: slice,
+                        sliceGain: sliceGains[slice],
+                        sliceRadius: 0,
                         distancePixels: Math.sqrt(distanceSquared),
                         distance: 0,
-                        band: 0,
+                        band: bandBySlice[slice],
                         phase: gridPrng(),
                         gain: 0.5 + gridPrng() * 1.5,
                         threshold: gridPrng(),
@@ -2255,8 +2291,6 @@
             radialMaxRadius = Math.sqrt(maxDistanceSquared) || 1;
             for (const dot of gridDots) {
                 dot.distance = dot.distancePixels / radialMaxRadius;
-                dot.band = Math.min(FREQUENCY_BAND_COUNT - 1,
-                    Math.floor(dot.distance * FREQUENCY_BAND_COUNT));
             }
         }
 
@@ -2266,8 +2300,9 @@
             return item.opacity;
         }
 
-        // RMS volume controls how far from the center dots illuminate.
-        // Band energy shapes each lit dot; band flux triggers local strobes.
+        // RMS sets the base radius. Each angular slice then adds its own
+        // band-energy, flux, and fixed-gain variation. Irregularity is strongest
+        // at low/mid volume and fades to a full grid at maximum volume.
         function updateGridDots(dt, now) {
             if (!settings.enabledShapes.dots) return;
             const audioActive = isRunning && analyser;
@@ -2278,6 +2313,8 @@
 
             const maxDotRadius = Math.max(0.5,
                 Math.min(canvas.width / GRID_COLUMNS, canvas.height / GRID_ROWS) * 0.35);
+            const irregularity = audioActive
+                ? Math.min(1, radialVolume * 4) * (1 - radialVolume) : 0;
             for (const dot of gridDots) {
                 const energy = audioActive
                     ? Math.min(1, bandEnergies[dot.band] * settings.sensitivity)
@@ -2285,8 +2322,16 @@
                 const flux = audioActive
                     ? Math.min(1, bandFluxes[dot.band] * settings.sensitivity * 4)
                     : 0;
-                const lit = audioActive && dot.distance <= radialVolume;
-                const edge = lit && Math.abs(dot.distance - radialVolume) < 0.025;
+                const sliceVariation = (dot.sliceGain - 1) * 0.2 +
+                    (energy - 0.5) * 0.4 + Math.min(0.25, flux * 0.2);
+                const targetSliceRadius = audioActive
+                    ? Math.max(0, Math.min(1,
+                        radialVolume + sliceVariation * irregularity)) : 0;
+                dot.sliceRadius += (targetSliceRadius - dot.sliceRadius) *
+                    Math.min(1, dt * 10);
+                const lit = audioActive && radialVolume > 0 &&
+                    dot.distance <= dot.sliceRadius;
+                const edge = lit && Math.abs(dot.distance - dot.sliceRadius) < 0.025;
                 dot.lit = lit;
 
                 const targetRadius = lit
@@ -2579,6 +2624,7 @@
         function writeTextControls() {
             const values = {
                 input: textControlState.input,
+                color: textControlState.color,
                 font: textControlState.font,
                 effect: textControlState.effect,
                 blend: textControlState.blendMode
@@ -2593,10 +2639,14 @@
 
         function readTextControls(layout = currentLayout) {
             const input = getTextControl('input', layout);
+            const color = getTextControl('color', layout);
             const font = getTextControl('font', layout);
             const effect = getTextControl('effect', layout);
             const blend = getTextControl('blend', layout);
             if (input) textControlState.input = input.value;
+            if (color && /^#[0-9a-fA-F]{6}$/.test(color.value)) {
+                textControlState.color = color.value;
+            }
             if (font && TEXT_FONTS.includes(font.value)) textControlState.font = font.value;
             if (effect && TEXT_EFFECTS.includes(effect.value)) textControlState.effect = effect.value;
             if (blend && COMPOSITE_BLEND_MODES.includes(blend.value)) {
@@ -2608,6 +2658,8 @@
         function setTextControlState(saved) {
             if (!saved) return;
             if (typeof saved.input === 'string') textControlState.input = saved.input;
+            textControlState.color = /^#[0-9a-fA-F]{6}$/.test(saved.color || '')
+                ? saved.color : '#4444ff';
             textControlState.font = TEXT_FONTS.includes(saved.font) ? saved.font : 'Arial';
             textControlState.effect = TEXT_EFFECTS.includes(saved.effect) ? saved.effect : 'static';
             textControlState.blendMode = COMPOSITE_BLEND_MODES.includes(saved.blendMode)
@@ -2636,6 +2688,7 @@
             writeTextControls();
             textMessage = {
                 text: text,
+                color: textControlState.color,
                 font: textControlState.font,
                 effect: textControlState.effect,
                 blendMode: textControlState.blendMode,
@@ -2727,11 +2780,13 @@
 
             if (message.effect === 'feed') {
                 const progress = (elapsed % message.feedDuration) / message.feedDuration;
-                x = -measured / 2 + progress * (width + measured);
+                // Start beyond the right edge and travel toward the left.
+                x = width + measured / 2 - progress * (width + measured);
             }
 
-            const color = COLORS[targetSettings.color] || COLORS.W;
-            const colorStr = `rgba(${color.r}, ${color.g}, ${color.b}, 1)`;
+            const fallbackColor = COLORS[targetSettings.color] || COLORS.W;
+            const colorStr = message.color ||
+                `rgb(${fallbackColor.r}, ${fallbackColor.g}, ${fallbackColor.b})`;
             targetContext.fillStyle = colorStr;
             targetContext.strokeStyle = colorStr;
             targetContext.lineWidth = Math.max(1, fontSize / 30);
@@ -2909,7 +2964,7 @@
                 for (const shape of shapes) ageShape(shape, dt, now, false);
             }
             updateGridDots(dt, now);
-            render(true, true);
+            render(true);
             saveEngineState(state);
 
             const targetCanvas = key === 'A' ? mixerACanvas : mixerBCanvas;
@@ -2949,12 +3004,18 @@
                 }
             }
             context.restore();
-            const textSettings = mixerStates
-                ? (mixerOutputMode === 'B' ? mixerStates.B.settings : mixerStates.A.settings)
-                : settings;
-            // Draw text once on the master, after A/B compositing, so Mix
-            // does not contain two copies and the projector receives it too.
-            renderTextOverlay(performance.now(), context, target, textSettings);
+        }
+
+        // Text is composited once, after every shape and Mixer layer, so it
+        // remains the top visual layer in both layouts and in projection.
+        function renderTopLayer(now) {
+            if (currentLayout === 'mixer' && mixerStates) {
+                const textSettings = mixerOutputMode === 'B'
+                    ? mixerStates.B.settings : mixerStates.A.settings;
+                renderTextOverlay(now, mixerOutputCtx, mixerOutputCanvas, textSettings);
+            } else {
+                renderTextOverlay(now, mainCtx, canvas, settings);
+            }
         }
 
         function setSliderValue(id, value) {
@@ -3261,6 +3322,7 @@
                 beatRandom: { ...beatRandom },
                 text: {
                     input: textControlState.input,
+                    color: textControlState.color,
                     font: textControlState.font,
                     effect: textControlState.effect,
                     blendMode: textControlState.blendMode
@@ -3672,6 +3734,9 @@
                     if (control.dataset.textRole === 'font' && textMessage) {
                         textMessage.font = textControlState.font;
                     }
+                    if (control.dataset.textRole === 'color' && textMessage) {
+                        textMessage.color = textControlState.color;
+                    }
                 });
             });
             document.querySelectorAll('.text-send').forEach(button => {
@@ -4059,6 +4124,8 @@
                 updateGridDots(dt, now);
                 render();
             }
+
+            renderTopLayer(now);
 
             if (audioActive && now - lastDebugLog > 2000) {
                 lastDebugLog = now;
