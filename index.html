@@ -2237,6 +2237,7 @@
             }
             const sliceGains = Array.from({ length: FREQUENCY_BAND_COUNT },
                 () => 0.75 + slicePrng() * 0.5);
+            const edgePrng = mulberry32((currentSeed ^ 0xc2b2ae35) >>> 0);
 
             const spacingX = canvas.width / GRID_COLUMNS;
             const spacingY = canvas.height / GRID_ROWS;
@@ -2266,6 +2267,8 @@
                         slice: slice,
                         sliceGain: sliceGains[slice],
                         sliceRadius: 0,
+                        cutoffRadius: 0,
+                        cutoffOffset: (edgePrng() - 0.5) * 0.16,
                         distancePixels: Math.sqrt(distanceSquared),
                         distance: 0,
                         band: bandBySlice[slice],
@@ -2329,9 +2332,12 @@
                         radialVolume + sliceVariation * irregularity)) : 0;
                 dot.sliceRadius += (targetSliceRadius - dot.sliceRadius) *
                     Math.min(1, dt * 10);
+                dot.cutoffRadius = audioActive
+                    ? Math.max(0, Math.min(1,
+                        dot.sliceRadius + dot.cutoffOffset * irregularity)) : 0;
                 const lit = audioActive && radialVolume > 0 &&
-                    dot.distance <= dot.sliceRadius;
-                const edge = lit && Math.abs(dot.distance - dot.sliceRadius) < 0.025;
+                    dot.distance <= dot.cutoffRadius;
+                const edge = lit && Math.abs(dot.distance - dot.cutoffRadius) < 0.025;
                 dot.lit = lit;
 
                 const targetRadius = lit
