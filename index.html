@@ -808,7 +808,7 @@
                 <div class="slider-label"><label for="text-color">Text color (independent)</label></div>
                 <input type="color" id="text-color" data-text-role="color" value="#4444ff" aria-label="Independent text color">
                 <select id="text-font" data-text-role="font" aria-label="Text font">
-                    <option value="Arial">Arial</option>
+                    <option value="Georgia">Georgia</option>
                 </select>
                 <button type="button" class="beat-random" data-slider="text-font" data-layout="switch">Beat random: off</button>
                 <select id="text-effect" data-text-role="effect" aria-label="Text animation">
@@ -1001,7 +1001,7 @@
                     <div class="slider-label"><label for="mixer-text-color">Text color (independent)</label></div>
                     <input type="color" id="mixer-text-color" data-text-role="color" value="#4444ff" aria-label="Independent Mixer text color">
                     <select id="mixer-text-font" data-text-role="font" aria-label="Mixer text font">
-                        <option value="Arial">Arial</option>
+                        <option value="Georgia">Georgia</option>
                     </select>
                     <button type="button" class="beat-random" data-slider="mixer-text-font" data-layout="mixer">Beat random: off</button>
                     <select id="mixer-text-effect" data-text-role="effect" aria-label="Mixer text animation">
@@ -1165,7 +1165,7 @@
         let selectedPreset = 1;
 
         const TEXT_FONTS = [
-            'Arial', 'Verdana', 'Georgia', 'Courier New', 'Impact',
+            'Georgia', 'Courier New', 'Impact',
             'Silkscreen', 'Stalinist One', 'Special Elite', 'New Rocker',
             'UnifrakturCook', 'Manufacturing Consent', 'Coral Pixels',
             'Protest Guerrilla', 'Pirata One', 'Averia Libre', 'CocoGoose'
@@ -1175,7 +1175,7 @@
         const textControlState = {
             input: '',
             color: '#4444ff',
-            font: 'Arial',
+            font: 'Georgia',
             effect: 'static',
             blendMode: 'source-over'
         };
@@ -2660,7 +2660,7 @@
             if (typeof saved.input === 'string') textControlState.input = saved.input;
             textControlState.color = /^#[0-9a-fA-F]{6}$/.test(saved.color || '')
                 ? saved.color : '#4444ff';
-            textControlState.font = TEXT_FONTS.includes(saved.font) ? saved.font : 'Arial';
+            textControlState.font = TEXT_FONTS.includes(saved.font) ? saved.font : 'Georgia';
             textControlState.effect = TEXT_EFFECTS.includes(saved.effect) ? saved.effect : 'static';
             textControlState.blendMode = COMPOSITE_BLEND_MODES.includes(saved.blendMode)
                 ? saved.blendMode : 'source-over';
