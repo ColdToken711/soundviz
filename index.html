@@ -786,7 +786,7 @@
                     <button class="shape-btn active" data-shape="lines">Lines</button>
                 </div>
                 <div class="hint">
-                    Dots form a 60×60 grid; volume lights dots radially outward from grid dot (30,30).
+                    Dots form a 60×60 grid around dot (30,30); 64 shuffled angular frequency slices make the volume edge irregular.
                     Other shapes use fixed random sizes from 1–200 and respawn every 0.8–2.4 seconds.
                 </div>
             </div>
@@ -1786,10 +1786,10 @@
            - layer order← bass/treble ratio
            - lines      ← full-canvas horizontal/vertical grid; counts from
                            treble/mid energy
-           - dot grid   ← 60 columns x 60 rows on any canvas size; dot (30,30)
-                           is the origin and RMS volume sets the illuminated
-                           radius. 64 logarithmic bands shape each lit dot, and
-                           band flux triggers individual dot strobes
+           - dot grid   ← 60 columns x 60 rows on any canvas size; 64 shuffled
+                           angular slices surround dot (30,30). RMS sets the base
+                           radius while per-slice energy/flux makes the edge
+                           irregular; band flux also triggers individual strobes
            - shape type ← noisy/bright sound favors angular shapes
                            (X, +, lines); tonal sound favors circle/square
            - spawn rate ← RMS + bass + flux + chaos + onset bursts
@@ -2204,12 +2204,26 @@
             }
         }
 
-        // Build a 60×60 Cartesian grid. Dot (30,30) is the radial origin;
-        // low frequency bands are near it and higher bands move outward.
+        // Build a 60×60 Cartesian grid around dot (30,30). The circle around
+        // that dot is divided into 64 angular slices, with a seeded shuffled
+        // one-to-one mapping between slices and frequency bands.
         function buildGrid() {
             radialVolume = 0;
             gridPrng = mulberry32((currentSeed ^ 0x9e3779b9) >>> 0);
             gridDots = [];
+
+            // Use a separate PRNG so slice assignment does not change the
+            // established per-dot random sequence. Every band appears once.
+            const slicePrng = mulberry32((currentSeed ^ 0x85ebca6b) >>> 0);
+            const bandBySlice = Array.from(
+                { length: FREQUENCY_BAND_COUNT }, (_, band) => band);
+            for (let slice = bandBySlice.length - 1; slice > 0; slice--) {
+                const other = Math.floor(slicePrng() * (slice + 1));
+                [bandBySlice[slice], bandBySlice[other]] =
+                    [bandBySlice[other], bandBySlice[slice]];
+            }
+            const sliceGains = Array.from({ length: FREQUENCY_BAND_COUNT },
+                () => 0.75 + slicePrng() * 0.5);
 
             const spacingX = canvas.width / GRID_COLUMNS;
             const spacingY = canvas.height / GRID_ROWS;
@@ -2225,14 +2239,23 @@
                     const dy = y - centerY;
                     const distanceSquared = dx * dx + dy * dy;
                     maxDistanceSquared = Math.max(maxDistanceSquared, distanceSquared);
+                    // Zero degrees points upward; slices proceed clockwise.
+                    const angle = distanceSquared === 0 ? 0
+                        : (Math.atan2(dy, dx) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2);
+                    const slice = Math.min(FREQUENCY_BAND_COUNT - 1,
+                        Math.floor(angle / (Math.PI * 2) * FREQUENCY_BAND_COUNT));
                     gridDots.push({
                         gridX: column,
                         gridY: row,
                         x: x,
                         y: y,
+                        angle: angle,
+                        slice: slice,
+                        sliceGain: sliceGains[slice],
+                        sliceRadius: 0,
                         distancePixels: Math.sqrt(distanceSquared),
                         distance: 0,
-                        band: 0,
+                        band: bandBySlice[slice],
                         phase: gridPrng(),
                         gain: 0.5 + gridPrng() * 1.5,
                         threshold: gridPrng(),
@@ -2255,8 +2278,6 @@
             radialMaxRadius = Math.sqrt(maxDistanceSquared) || 1;
             for (const dot of gridDots) {
                 dot.distance = dot.distancePixels / radialMaxRadius;
-                dot.band = Math.min(FREQUENCY_BAND_COUNT - 1,
-                    Math.floor(dot.distance * FREQUENCY_BAND_COUNT));
             }
         }
 
@@ -2266,8 +2287,9 @@
             return item.opacity;
         }
 
-        // RMS volume controls how far from the center dots illuminate.
-        // Band energy shapes each lit dot; band flux triggers local strobes.
+        // RMS sets the base radius. Each angular slice then adds its own
+        // band-energy, flux, and fixed-gain variation. Irregularity is strongest
+        // at low/mid volume and fades to a full grid at maximum volume.
         function updateGridDots(dt, now) {
             if (!settings.enabledShapes.dots) return;
             const audioActive = isRunning && analyser;
@@ -2278,6 +2300,8 @@
 
             const maxDotRadius = Math.max(0.5,
                 Math.min(canvas.width / GRID_COLUMNS, canvas.height / GRID_ROWS) * 0.35);
+            const irregularity = audioActive
+                ? Math.min(1, radialVolume * 4) * (1 - radialVolume) : 0;
             for (const dot of gridDots) {
                 const energy = audioActive
                     ? Math.min(1, bandEnergies[dot.band] * settings.sensitivity)
@@ -2285,8 +2309,16 @@
                 const flux = audioActive
                     ? Math.min(1, bandFluxes[dot.band] * settings.sensitivity * 4)
                     : 0;
-                const lit = audioActive && dot.distance <= radialVolume;
-                const edge = lit && Math.abs(dot.distance - radialVolume) < 0.025;
+                const sliceVariation = (dot.sliceGain - 1) * 0.2 +
+                    (energy - 0.5) * 0.4 + Math.min(0.25, flux * 0.2);
+                const targetSliceRadius = audioActive
+                    ? Math.max(0, Math.min(1,
+                        radialVolume + sliceVariation * irregularity)) : 0;
+                dot.sliceRadius += (targetSliceRadius - dot.sliceRadius) *
+                    Math.min(1, dt * 10);
+                const lit = audioActive && radialVolume > 0 &&
+                    dot.distance <= dot.sliceRadius;
+                const edge = lit && Math.abs(dot.distance - dot.sliceRadius) < 0.025;
                 dot.lit = lit;
 
                 const targetRadius = lit
