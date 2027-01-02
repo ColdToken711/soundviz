@@ -2542,11 +2542,18 @@
             momentaryPreviousOutput = null;
         }
 
+        function syncFontBeatRandomState() {
+            document.querySelectorAll('[data-text-role="font"]').forEach(select => {
+                select.disabled = !!beatRandom[select.id];
+            });
+        }
+
         function toggleBeatRandom(button) {
             const slider = button.dataset.slider;
             beatRandom[slider] = !beatRandom[slider];
             button.classList.toggle('active', beatRandom[slider]);
             button.textContent = `Beat random: ${beatRandom[slider] ? 'on' : 'off'}`;
+            syncFontBeatRandomState();
         }
 
         function applyBeatRandomization() {
@@ -3338,6 +3345,7 @@
                 button.classList.toggle('active', enabled);
                 button.textContent = `Beat random: ${enabled ? 'on' : 'off'}`;
             });
+            syncFontBeatRandomState();
         }
 
         function savePreset(number = selectedPreset) {
